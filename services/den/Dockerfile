@@ -2,6 +2,15 @@
 
 ARG RUST_VERSION=1.92.0
 
+# Cabinet's live editor (ADR-0057) is bundled with esbuild and embedded into the binary by
+# den-web's asset loader. Node exists only in this stage; it never reaches the final image.
+FROM node:22-alpine AS cabinet-editor
+WORKDIR /frontend
+COPY crates/den-web/frontend/package.json crates/den-web/frontend/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm,id=den-npm npm ci
+COPY crates/den-web/frontend/ ./
+RUN OUT_DIR=/out npm run build
+
 FROM rust:${RUST_VERSION}-alpine AS build
 ARG APP_NAME=den
 ARG DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
@@ -33,6 +42,7 @@ RUN if [ -n "${RUST_NIGHTLY}" ]; then \
     fi
 
 COPY . .
+COPY --from=cabinet-editor /out ./crates/den-web/src/assets/cabinet-editor
 # BuildKit cache mounts persist Cargo state across deployments:
 #   registry/git — avoid re-downloading crate sources.
 #   target       — preserve compiled artifacts. External dependencies recompile

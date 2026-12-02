@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE cabinet_items\n         SET current_version_id = $2, title = COALESCE($3, title), updated_at = $4\n         WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b016e78bc50adcde3d961afe7944a0a5d105d5f25afd02acacecd0b5e18d9251"
+}

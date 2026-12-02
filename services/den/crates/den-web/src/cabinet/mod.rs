@@ -31,6 +31,8 @@ use den_service::cabinet as cabinet_service;
 mod attachments;
 mod audience;
 pub(crate) mod cleanup;
+mod collab;
+pub(crate) use collab::Rooms;
 mod discussion;
 mod pages;
 mod previews;
@@ -45,6 +47,7 @@ pub fn router() -> Router<AppState> {
         .merge(pages::router())
         .merge(attachments::router())
         .merge(cleanup::router())
+        .merge(collab::router())
         .merge(discussion::router())
         .merge(saved_copies::router())
         .merge(previews::router())
@@ -370,6 +373,9 @@ async fn item(
 struct EditQuery {
     #[serde(default)]
     error: Option<String>,
+    /// `?classic=true` opts out of the live editor for this request (title edits, no-JS parity).
+    #[serde(default)]
+    classic: bool,
 }
 
 async fn edit_form(
@@ -399,6 +405,7 @@ async fn edit_form(
         view.version.version_ref().as_str(),
         query.error.as_deref(),
         StatusCode::OK,
+        !query.classic,
     )
     .await
 }
@@ -413,6 +420,7 @@ async fn render_edit_form(
     base_version: &str,
     error: Option<&str>,
     status: StatusCode,
+    live_editor: bool,
 ) -> Result<Response, CustomError> {
     let scope = require_user_scope(&auth_session)?;
     let page = cabinet_service::pages::metadata(state.sqlx_pool(), &scope, cabinet_ref)
@@ -441,6 +449,12 @@ async fn render_edit_form(
             base_version => base_version,
             audience,
             can_publish => page.can_write && current.item.lifecycle == Lifecycle::Active,
+            // Error renders keep the plain form so the preserved draft stays visible.
+            live_editor => live_editor
+                && error.is_none()
+                && state.config.cabinet_collab_enabled
+                && page.can_write
+                && current.item.lifecycle == Lifecycle::Active,
             archived => current.item.lifecycle == Lifecycle::Archived,
             error => error,
         },
@@ -476,6 +490,7 @@ async fn update(
                 &form.base_version,
                 Some("The base revision is invalid. Your draft is preserved; reopen the current page before publishing."),
                 StatusCode::UNPROCESSABLE_ENTITY,
+                false,
             ).await;
         }
     };
@@ -512,6 +527,7 @@ async fn update(
                      Your draft is preserved below; review the latest revision before saving.",
                 ),
                 StatusCode::CONFLICT,
+                false,
             )
             .await
         }
@@ -521,6 +537,7 @@ async fn update(
                 &form.base_version,
                 Some("The revision was not published. Check the title and content, and restore an archived page before publishing. Your draft is preserved."),
                 StatusCode::UNPROCESSABLE_ENTITY,
+                false,
             ).await
         }
         Err(CabinetError::NotAuthorized) => {
@@ -529,6 +546,7 @@ async fn update(
                 &form.base_version,
                 Some("Your write access changed. The revision was not published and your draft is preserved; ask a page owner for access."),
                 StatusCode::FORBIDDEN,
+                false,
             ).await
         }
         Err(error) => Err(cabinet_error(error)),

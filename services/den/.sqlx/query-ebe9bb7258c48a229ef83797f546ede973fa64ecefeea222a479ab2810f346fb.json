@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT origin, collab_log_position FROM cabinet_item_versions WHERE version_ref = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "origin",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "collab_log_position",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "ebe9bb7258c48a229ef83797f546ede973fa64ecefeea222a479ab2810f346fb"
+}

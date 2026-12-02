@@ -148,6 +148,8 @@ pub struct Config {
     pub web_server_url: String,
     /// Optional dedicated Cabinet origin; never a path, credential-bearing URL, or query.
     pub cabinet_web_origin: Option<Url>,
+    /// Live collaborative page editing (`CABINET_COLLAB`, default off; ADR-0057).
+    pub cabinet_collab_enabled: bool,
     /// Public base URL for the **API** service (no trailing slash).
     pub api_server_url: String,
 
@@ -741,6 +743,7 @@ impl Config {
             sandbox_port,
             web_server_url,
             cabinet_web_origin,
+            cabinet_collab_enabled: parse_bool_env("CABINET_COLLAB", false),
             api_server_url,
 
             den_secret_encryption_key,
@@ -969,6 +972,7 @@ impl Config {
             sandbox_port: 3002,
             web_server_url: "http://localhost:3000".into(),
             cabinet_web_origin: None,
+            cabinet_collab_enabled: false,
             api_server_url: "http://localhost:3001".into(),
 
             den_secret_encryption_key: String::new(),

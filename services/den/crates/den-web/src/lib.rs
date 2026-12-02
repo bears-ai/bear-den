@@ -122,6 +122,8 @@ pub struct AppState {
     /// one `MemoryStoreManager` instance per process; clones share pools).
     memory_stores: Option<den_memory::MemoryStoreManager>,
     pub surface: config::WebSurface,
+    /// Live-editing fan-out for Cabinet pages (process-local; Postgres stays canonical).
+    cabinet_rooms: cabinet::Rooms,
 }
 
 impl AppState {
@@ -175,6 +177,7 @@ impl AppState {
             media: None,
             memory_stores: Some(memory_stores),
             surface: config::WebSurface::Den,
+            cabinet_rooms: cabinet::Rooms::default(),
         }
     }
 }
@@ -295,6 +298,7 @@ pub async fn server_with_state_and_runtime(
             media,
             memory_stores: Some(memory_stores),
             surface: config::WebSurface::Den,
+            cabinet_rooms: cabinet::Rooms::default(),
         },
         session_store,
     )

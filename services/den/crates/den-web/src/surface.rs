@@ -94,6 +94,7 @@ pub fn cabinet_state(pool: PgPool, config: Arc<Config>) -> Result<AppState, Cabi
         config,
         memory_stores: None,
         surface: WebSurface::Cabinet,
+        cabinet_rooms: crate::cabinet::Rooms::default(),
     })
 }
 
@@ -242,7 +243,7 @@ fn same_origin(raw: &str, expected: &Url, origin_header: bool) -> bool {
         && (!origin_header || validate_origin(&url).is_ok())
 }
 
-fn mutation_origin_allowed(headers: &HeaderMap, expected: &Url) -> bool {
+pub(crate) fn mutation_origin_allowed(headers: &HeaderMap, expected: &Url) -> bool {
     // Never fall back to Referer after an invalid or conflicting Origin.
     let mut origins = headers.get_all(header::ORIGIN).iter();
     if let Some(origin) = origins.next() {

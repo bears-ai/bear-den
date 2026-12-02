@@ -1,0 +1,25 @@
+{
+  "name": "cabinet-editor",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Cabinet live editor (ADR-0057): Milkdown + Yjs + Lit, bundled into den-web's assets.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@milkdown/kit": "^7.23.1",
+    "@milkdown/plugin-collab": "^7.23.1",
+    "lib0": "^0.2.117",
+    "lit": "^3.3.3",
+    "mermaid": "~11.17.2",
+    "y-protocols": "^1.0.7",
+    "y-prosemirror": "^1.3.7",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "ws": "^8.23.1"
+  }
+}

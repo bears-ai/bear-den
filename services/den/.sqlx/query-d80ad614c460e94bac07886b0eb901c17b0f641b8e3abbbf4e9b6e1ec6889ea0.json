@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, update_v1, authored_by AS \"authored_by: Json<ActorScope>\"\n           FROM cabinet_collab_updates\n           WHERE item_id = $1 AND id > $2\n           ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "update_v1",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 2,
+        "name": "authored_by: Json<ActorScope>",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d80ad614c460e94bac07886b0eb901c17b0f641b8e3abbbf4e9b6e1ec6889ea0"
+}

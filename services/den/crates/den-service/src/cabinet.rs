@@ -18,6 +18,7 @@ use den_cabinet::{
 };
 pub mod attachment_read;
 pub mod attachments;
+pub mod collab;
 pub mod discussion;
 pub mod pages;
 pub mod snapshots;
@@ -788,6 +789,9 @@ pub async fn update_item(
     let page =
         pages::authorize(pool, &request.scope, &request.cabinet_ref, Authority::Write).await?;
     let pending = matches!(request.scope.actor, Actor::Bear { .. }) && page.review_required;
+    // A page with a collaborative document is written only through it: fold live edits into
+    // `current_version` first so the `base_version` check below sees them.
+    let routed = collab::sync_before_write(&mut tx, page.id, &request.cabinet_ref).await?;
     let current = sqlx::query!(
         r#"SELECT i.id AS item_id, i.title, i.kind, i.lifecycle,
                   v.version_ref AS current_version_ref, v.revision AS current_revision
@@ -815,6 +819,11 @@ pub async fn update_item(
     let current_version =
         CabinetVersionRef::parse(&current.current_version_ref).map_err(violation)?;
     if current_version != request.base_version {
+        // The conflict names a checkpoint this call may have just derived from live edits;
+        // keep it so the version the caller is told to rebase on actually exists.
+        if routed {
+            tx.commit().await.map_err(db_error)?;
+        }
         return Err(CabinetError::Conflict { current_version });
     }
 
@@ -830,11 +839,24 @@ pub async fn update_item(
         .checked_add(1)
         .ok_or_else(|| CabinetError::Policy("revision overflow".to_string()))?;
     let now = OffsetDateTime::now_utc();
+    // Proposals awaiting review do not touch the live body; everything else on a collaborative
+    // page is applied to it and stored as the document's canonical Markdown.
+    let (content, origin, log_position) = if routed && !pending {
+        let applied =
+            collab::apply_markdown(&mut tx, page.id, &request.content, &request.scope).await?;
+        (
+            applied.markdown,
+            collab::VersionOrigin::CollabWrite,
+            Some(applied.position),
+        )
+    } else {
+        (request.content, collab::VersionOrigin::Write, None)
+    };
     let version = ItemVersion::with_review_state(
         CabinetVersionRef::mint(),
         request.cabinet_ref.clone(),
         revision,
-        request.content,
+        content,
         request.scope.clone(),
         now,
         Some(request.base_version.clone()),
@@ -852,8 +874,9 @@ pub async fn update_item(
     let version_id = sqlx::query_scalar!(
         r#"INSERT INTO cabinet_item_versions
             (version_ref, item_id, revision, content, content_sha256, base_version_ref, review,
-             authored_by, authored_by_user_id, authored_by_bear_id, authored_at, proposed_title)
-           VALUES ($1, $2, $3, $4, $5, $6, $11, $7, $8, $9, $10, $12)
+             authored_by, authored_by_user_id, authored_by_bear_id, authored_at, proposed_title,
+             origin, collab_log_position)
+           VALUES ($1, $2, $3, $4, $5, $6, $11, $7, $8, $9, $10, $12, $13, $14)
            RETURNING id"#,
         version.version_ref().as_str(),
         current.item_id,
@@ -866,7 +889,9 @@ pub async fn update_item(
         bear_id,
         now,
         version.review().as_str(),
-        request.title.as_deref().map(str::trim)
+        request.title.as_deref().map(str::trim),
+        origin.as_str(),
+        log_position
     )
     .fetch_one(&mut *tx)
     .await

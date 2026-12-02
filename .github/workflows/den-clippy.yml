@@ -18,6 +18,26 @@ env:
     CARGO_TERM_COLOR: always
 
 jobs:
+    cabinet-editor:
+        runs-on: ubuntu-24.04-arm
+        defaults:
+            run:
+                working-directory: services/den/crates/den-web/frontend
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: npm
+                  cache-dependency-path: services/den/crates/den-web/frontend/package-lock.json
+
+            - run: npm ci
+            - name: Provider tests
+              run: npm test
+            - name: Bundle builds
+              run: npm run build
+
     unit-tests:
         runs-on: ubuntu-24.04-arm
         defaults:

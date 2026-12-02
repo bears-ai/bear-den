@@ -11,8 +11,23 @@
 <p id="edit-error" class="form-errors" role="alert"><strong>{{ error | e }}</strong> <a href="/cabinet/{{ cabinet_ref }}">Inspect the latest revision</a> and reconcile it with your preserved draft before publishing again.</p>
 {% endif %}
 
+{% if live_editor | default(false) %}
+{# The live editor (ADR-0057) replaces the form once its script mounts; without JavaScript or the
+   bundle, the form below stays visible and publishes whole revisions as before. #}
+<section id="cabinet-collab" data-cabinet-ref="{{ cabinet_ref }}" hidden>
+    <link rel="stylesheet" href="/assets/cabinet-editor/editor.css">
+    <p><strong>{{ item_title | e }}</strong> · Changes save as you type and become a revision shortly after you pause. <a href="/cabinet/{{ cabinet_ref }}/edit?classic=true">Edit the title or use the classic editor</a></p>
+    <cabinet-status></cabinet-status>
+    <div class="cabinet-collab-layout">
+        <cabinet-toc></cabinet-toc>
+        <div id="cabinet-collab-editor"></div>
+    </div>
+</section>
+<script type="module" src="/assets/cabinet-editor/main.js"></script>
+{% endif %}
+
 {% if can_publish | default(true) %}
-<form method="post" action="/cabinet/{{ cabinet_ref }}/edit">
+<form id="classic-edit" method="post" action="/cabinet/{{ cabinet_ref }}/edit">
     <input type="hidden" name="base_version" value="{{ base_version }}">
     <p>
         <label for="title">Title</label><br>

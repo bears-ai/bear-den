@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT v.id,v.review,v.base_version_ref,v.proposed_title,c.version_ref AS \"current_ref?\" FROM cabinet_item_versions v JOIN cabinet_items i ON i.id=v.item_id LEFT JOIN cabinet_item_versions c ON c.id=i.current_version_id WHERE v.item_id=$1 AND v.version_ref=$2 FOR UPDATE OF v,i",
+  "query": "SELECT v.id,v.review,v.base_version_ref,v.proposed_title,v.content,v.authored_by AS \"authored_by: Json<ActorScope>\",c.version_ref AS \"current_ref?\" FROM cabinet_item_versions v JOIN cabinet_items i ON i.id=v.item_id LEFT JOIN cabinet_item_versions c ON c.id=i.current_version_id WHERE v.item_id=$1 AND v.version_ref=$2 FOR UPDATE OF v,i",
   "describe": {
     "columns": [
       {
@@ -25,6 +25,16 @@
       },
       {
         "ordinal": 4,
+        "name": "content",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "authored_by: Json<ActorScope>",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
         "name": "current_ref?",
         "type_info": "Text"
       }
@@ -40,8 +50,10 @@
       false,
       true,
       true,
+      false,
+      false,
       false
     ]
   },
-  "hash": "323a104cebe0c6c55656bc8872c2c5d0e4151790a3cfb702560cc1390ade2b1d"
+  "hash": "54464ecc3bb43ccd845a8999d9e0c2e3a84055dcfd229c84ee5cc3ac765150b5"
 }

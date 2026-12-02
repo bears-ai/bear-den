@@ -1,0 +1,23 @@
+# Throwaway spike for ADR-0057. Deliberately NOT part of services/den's workspace.
+[workspace]
+
+[package]
+name = "cabinet-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["fs"] }
+yrs = { version = "0.28", features = ["sync"] }
+pulldown-cmark = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+futures-util = "0.3"
+
+[dev-dependencies]
+walkdir = "2"
+rand = "0.9"

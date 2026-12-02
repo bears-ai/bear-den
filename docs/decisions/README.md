@@ -31,3 +31,5 @@ Common statuses in this repository include:
 ## New decisions
 
 Add new ADR links here when created. Older decisions remain discoverable by filename and topic references while their statuses and identifiers are reconciled.
+
+- [ADR-0057: Cabinet collaborative editing — Yjs merge with a Milkdown/Lit client](adr-0057-cabinet-collaborative-editing-yjs-milkdown.md) — Accepted 2026-12-02 as intent; implementation tracked in the Cabinet plan's Phase 7. Topic: [Cabinet guide](../guides/cabinet.md).

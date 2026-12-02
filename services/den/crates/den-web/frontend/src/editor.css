@@ -1,0 +1,12 @@
+#cabinet-collab { --line: color-mix(in srgb, currentColor 30%, transparent); }
+#cabinet-collab .cabinet-collab-layout { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: 1rem; }
+#cabinet-collab cabinet-toc { font-size: .9rem; }
+#cabinet-collab cabinet-toc ul { list-style: none; padding-left: 0; }
+#cabinet-collab .ProseMirror { outline: none; min-height: 60vh; padding: .5rem 1rem; border: 1px solid var(--line); border-radius: 6px; }
+#cabinet-collab .ProseMirror:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+#cabinet-collab .ProseMirror pre { padding: .6rem; overflow-x: auto; border: 1px solid var(--line); }
+#cabinet-collab .ProseMirror table { border-collapse: collapse; }
+#cabinet-collab .ProseMirror td, #cabinet-collab .ProseMirror th { border: 1px solid var(--line); padding: .25rem .5rem; }
+#cabinet-collab .ProseMirror blockquote { border-left: 3px solid var(--line); margin-left: 0; padding-left: 1rem; }
+#cabinet-collab .mermaid-out svg { max-width: 100%; height: auto; }
+@media (max-width: 760px) { #cabinet-collab .cabinet-collab-layout { grid-template-columns: 1fr; } }

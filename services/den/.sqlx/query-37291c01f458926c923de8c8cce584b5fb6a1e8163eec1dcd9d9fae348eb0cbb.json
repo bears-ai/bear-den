@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT snapshot FROM cabinet_collab_documents d JOIN cabinet_items i ON i.id = d.item_id\n         WHERE i.cabinet_ref = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "snapshot",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "37291c01f458926c923de8c8cce584b5fb6a1e8163eec1dcd9d9fae348eb0cbb"
+}

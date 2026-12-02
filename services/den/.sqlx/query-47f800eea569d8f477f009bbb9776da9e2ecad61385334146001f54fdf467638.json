@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT epoch, schema_version, snapshot, snapshot_through\n         FROM cabinet_collab_documents WHERE item_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "epoch",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "schema_version",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "snapshot",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 3,
+        "name": "snapshot_through",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "47f800eea569d8f477f009bbb9776da9e2ecad61385334146001f54fdf467638"
+}

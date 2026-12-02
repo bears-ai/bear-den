@@ -1,0 +1,12 @@
+:root { font-family: system-ui, sans-serif; color: #1c1c1e; }
+body { margin: 0; }
+header { position: sticky; top: 0; background: #1f3a5f; color: #fff; padding: .5rem .75rem; z-index: 2; }
+main { display: grid; grid-template-columns: 16rem 1fr; gap: 1rem; padding: 1rem; }
+nav { font-size: .9rem; }
+#editor { min-width: 0; }
+.ProseMirror { outline: none; min-height: 60vh; padding: .5rem 1rem; border: 1px solid #ccd; border-radius: 6px; white-space: pre-wrap; }
+.ProseMirror pre { background: #f4f4f7; padding: .6rem; overflow-x: auto; }
+.ProseMirror table { border-collapse: collapse; }
+.ProseMirror td, .ProseMirror th { border: 1px solid #bbb; padding: .25rem .5rem; }
+.ProseMirror blockquote { border-left: 3px solid #bbb; margin-left: 0; padding-left: 1rem; color: #555; }
+@media (max-width: 760px) { main { grid-template-columns: 1fr; } }

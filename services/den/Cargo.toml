@@ -12,7 +12,7 @@ web-ui-fixtures = []
 # docs/roadmap/DEN_CRATE_SPLIT_PLAN.md. Members are added as they are extracted.
 [workspace]
 resolver = "2"
-members = ["crates/bearwire-protocol", "crates/den-cabinet", "crates/den-core", "crates/den-protocol", "crates/den-service", "crates/den-llm", "crates/den-memory", "crates/den-docket", "crates/den-runtime", "crates/den-http", "crates/den-oauth", "crates/den-api", "crates/den-web", "crates/den-bearwire", "crates/den-sandbox", "crates/den-repository"]
+members = ["crates/bearwire-protocol", "crates/den-cabinet", "crates/den-cabinet-collab", "crates/den-core", "crates/den-protocol", "crates/den-service", "crates/den-llm", "crates/den-memory", "crates/den-docket", "crates/den-runtime", "crates/den-http", "crates/den-oauth", "crates/den-api", "crates/den-web", "crates/den-bearwire", "crates/den-sandbox", "crates/den-repository"]
 
 [workspace.package]
 version = "0.1.2"

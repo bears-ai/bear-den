@@ -262,7 +262,9 @@ pub async fn review(
         Authority::Review,
     )
     .await?;
-    let row=sqlx::query!(r#"SELECT v.id,v.review,v.base_version_ref,v.proposed_title,c.version_ref AS "current_ref?" FROM cabinet_item_versions v JOIN cabinet_items i ON i.id=v.item_id LEFT JOIN cabinet_item_versions c ON c.id=i.current_version_id WHERE v.item_id=$1 AND v.version_ref=$2 FOR UPDATE OF v,i"#,page.id,request.version_ref.as_str()).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or(CabinetError::NotFound)?;
+    // Fold live collaborative edits into `current_version` before the base comparison below.
+    let routed = super::collab::sync_before_write(&mut tx, page.id, &request.cabinet_ref).await?;
+    let row=sqlx::query!(r#"SELECT v.id,v.review,v.base_version_ref,v.proposed_title,v.content,v.authored_by AS "authored_by: Json<ActorScope>",c.version_ref AS "current_ref?" FROM cabinet_item_versions v JOIN cabinet_items i ON i.id=v.item_id LEFT JOIN cabinet_item_versions c ON c.id=i.current_version_id WHERE v.item_id=$1 AND v.version_ref=$2 FOR UPDATE OF v,i"#,page.id,request.version_ref.as_str()).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or(CabinetError::NotFound)?;
     if super::parse_review(&row.review)? != den_cabinet::ReviewState::Pending {
         return Err(CabinetError::Policy(
             "this version has already left review".into(),
@@ -289,7 +291,19 @@ pub async fn review(
     .execute(&mut *tx)
     .await
     .map_err(db_error)?;
-    if approved {
+    if approved && routed {
+        // The live document owns the body: apply the proposal to it and publish the derived
+        // version instead of pointing `current_version` at a raw proposal.
+        super::collab::publish_approved(
+            &mut tx,
+            page.id,
+            &request.cabinet_ref,
+            &row.content,
+            &row.authored_by.0,
+            row.proposed_title.as_deref(),
+        )
+        .await?;
+    } else if approved {
         sqlx::query!("UPDATE cabinet_items SET current_version_id=$2,title=COALESCE($3,title),updated_at=now() WHERE id=$1",page.id,row.id,row.proposed_title).execute(&mut *tx).await.map_err(db_error)?;
     }
     sqlx::query!("INSERT INTO cabinet_reviews(item_id,version_id,reviewer_user_id,decision,rationale) VALUES($1,$2,$3,$4,$5)",page.id,row.id,user_id.0,decision,request.rationale.trim()).execute(&mut *tx).await.map_err(db_error)?;

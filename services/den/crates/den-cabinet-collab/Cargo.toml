@@ -1,0 +1,22 @@
+[package]
+name = "den-cabinet-collab"
+version.workspace = true
+edition = "2021"
+
+# Collaborative Cabinet body editing (docs/decisions/adr-0057-*, Phase 7 of
+# docs/roadmap/CABINET_IMPLEMENTATION_PLAN.md): the Yjs document model,
+# Markdown <-> Yjs mapper and sync-protocol framing. Pure and synchronous: no
+# storage, no HTTP, no authorization. It is the only crate that depends on
+# `yrs`, so the CRDT stays out of den-service and den-web's dependency graphs.
+
+[lints]
+workspace = true
+
+[dependencies]
+pulldown-cmark = { version = "0.13.0", default-features = false }
+thiserror.workspace = true
+yrs = { version = "0.28", default-features = false, features = ["sync"] }
+
+[dev-dependencies]
+pulldown-cmark = { version = "0.13.0", features = ["html"] }
+walkdir = "2"

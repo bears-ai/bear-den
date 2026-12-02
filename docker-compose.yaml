@@ -322,6 +322,8 @@ services:
             CABINET_URL: ${CABINET_URL:-${SERVICE_URL_CABINET:-}}
             WEB_SERVER_URL: ${DEN_WEB_ORIGIN:-${SERVICE_URL_DEN:-SETME}}
             API_SERVER_URL: ${DEN_API_ORIGIN:-${SERVICE_URL_DEN:-SETME}}
+            # Live collaborative page editing (ADR-0057); off until the editor ships.
+            CABINET_COLLAB: ${CABINET_COLLAB:-false}
             PORT: ${CABINET_PORT:-3000}
             RUST_LOG: ${RUST_LOG:-info}
             DEN_GIT_SHA_OVERRIDE: ${DEN_GIT_SHA_OVERRIDE:-${SOURCE_COMMIT:-}}

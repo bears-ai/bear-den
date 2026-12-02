@@ -2,3 +2,5 @@ target
 .env
 .postgres-data/*
 data/
+crates/den-web/src/assets/cabinet-editor/
+crates/den-web/frontend/node_modules/
