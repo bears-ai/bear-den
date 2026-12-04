@@ -4,7 +4,9 @@ Status: historical installer-first proposal; packaging/platform background, not 
 
 **Scope note (2026-10-28):** the [active Bears app client evolution roadmap](MACOS_BEARS_CLIENT_APP_PLAN.md) records the selected **AHP 1.0 subset plus `/v1.0` JSON APIs** and the authorized first text MVP: OAuth, Bear/profile/conversation browsing, new hat-bound conversation creation and chat. Source and focused test evidence exist; native macOS compilation, browser/Keychain, packaging and release acceptance remain pending. The old UI/protocol-selection gates are superseded for that slice. The installer/update/diagnostics material below is historical design context, not evidence that Sparkle, logging or distribution milestones shipped. ACP/BearWire local work is optional and helper installation is not a prerequisite for remote app interaction. Docket, Bear-admin controls, multimodal content and other broader requirements remain follow-ons; no actual iOS app target is delivered. Real-time voice/video and external agent interoperability remain excluded.
 
-This plan captures the current scope, implementation shape, and phased delivery path for a native macOS Bears app that distributes and updates the ACP adapter for end users.
+**Platform and handoff clarification (2026-10-31):** use the active roadmap's [implementation-agent handoff](MACOS_BEARS_CLIENT_APP_PLAN.md#implementation-agent-handoff--2026-10-31). Current stable macOS is sufficient; older macOS compatibility is not required. Existing package/bundle/CI settings are implementation follow-up, not a constraint on modern native UI or SDK choices. Agenthesia's licensing still requires resolution before code reuse; its modern macOS target is not a blocker.
+
+This historical plan captures the earlier scope, implementation shape, and phased delivery path for a native macOS Bears app that distributes and updates the ACP adapter for end users.
 
 It intentionally focuses on the macOS app as a packaging, install, update, diagnostics, and support shell around the adapter’s existing transactional CLI model. It does not move ACP protocol authority, BearWire authority, or Den administration authority into the app.
 

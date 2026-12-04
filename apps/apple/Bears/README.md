@@ -10,7 +10,9 @@ The active [app roadmap](../../../docs/roadmap/MACOS_BEARS_CLIENT_APP_PLAN.md) s
 - Read canonical history, stream text, stop the connection's reply and reconnect using fresh snapshots. Sends are never automatically replayed; read access does not grant send authority.
 - Separate Connection and optional Armature settings. **No helper installation, ACP client or local workspace is required for remote chat.** ACP/BearWire remains the local-work path, not the human OAuth API.
 
-The supported preview UI is Apple Silicon macOS 13+. `Shared/Client` is reusable Swift core groundwork for future iOS; there is **no actual iOS app target or validated iOS build**. The AHP review baseline is upstream `spec/v1.0.0`; the current client is custom Swift with no upstream SDK dependency, not a complete AHP host/client implementation.
+**Forward platform target (2026-10-31): current stable macOS**, with no requirement to support older releases. The source checkpoint still declares macOS 13 and gates the preview UI to Apple Silicon; those settings are not a backward-compatibility commitment or native-build evidence. The next implementation should align package, bundle and CI with its verified current macOS/Xcode baseline. `Shared/Client` is reusable Swift core groundwork for future iOS; there is **no actual iOS app target or validated iOS build**. The AHP review baseline is upstream `spec/v1.0.0`; the current client is custom Swift with no upstream SDK dependency, not a complete AHP host/client implementation.
+
+For the next implementation agent, start at the roadmap's [implementation-agent handoff](../../../docs/roadmap/MACOS_BEARS_CLIENT_APP_PLAN.md#implementation-agent-handoff--2026-10-31): finish native MVP acceptance, then structured permissions/subagents and explicit local-reference/Wasmer integration. These requirements are retained, not claimed by the current text-only slice.
 
 ## Connect to Den
 
@@ -35,4 +37,4 @@ Text only: **no permission/question replies, subagents, refs/resources, attachme
 
 The implementation effort reports **30 core tests passing in Linux Swift 5.10.1 Docker**, Apple syntax checks, and **17 earlier model/composer fake-dependency tests** in an isolated harness. The server checkpoint reports 57 OAuth, 18 native API and 9 channel-runtime tests passing with locked/offline Cargo and disposable Postgres. These are not evidence of a Mac app compile/test run, actual browser or Keychain behavior, DMG/signing, deployed ingress or live-provider chat. Native/platform acceptance and release remain pending; see [build/test instructions](BUILDING.md).
 
-Agenthesia is a UX/protocol reference only: its GPL-3.0 code and macOS 26 baseline cannot be copied/linked into this PolyForm Noncommercial/macOS 13 app without licensing resolution. No Agenthesia code or SDK is a dependency here.
+Agenthesia is a UX/protocol reference pending licensing review: copying/linking its GPL-3.0 code into Bears requires compatible licensing/permission and transitive-dependency review. Its modern macOS baseline is **not** a blocker under the current-release target. No Agenthesia code is a dependency here.

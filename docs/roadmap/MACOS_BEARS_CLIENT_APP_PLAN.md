@@ -1,7 +1,7 @@
 # Bears app client evolution roadmap
 
 **Status:** Active — AHP 1.0 selected; first text-only Apple client slice implemented in source, with native macOS acceptance and release still pending.
-**Date:** 2026-10-28.
+**Date:** 2026-10-31 (implementation-agent handoff and platform clarification; source/test checkpoint remains 2026-10-28).
 **Topic:** [BearWire and ACP](../topics/bearwire-acp.md); related domain homes: [Docket and task execution](../topics/docket.md) and [Bear memory and hats](../topics/bear-memory-hats.md).
 **Implementation home:** `apps/apple/Bears/`, `services/den/crates/den-api/src/v1/native/`, and the existing Den channel runtime. Current source/test evidence is separated below from follow-on requirements; this is not a release or deployment claim.
 
@@ -11,6 +11,8 @@ Evolve the existing macOS installer/diagnostics app into a native client for **h
 
 **Decision and implementation authorization (2026-10-28):** select an **Agent Host Protocol (AHP) 1.0 subset** for conversation interaction, alongside versioned `/v1.0` JSON APIs. Build the first Apple client MVP: OAuth login, browse member Bears and their profiles/shared hats, browse authorized conversations, create a new hat-bound conversation, and text chat. This supersedes the 2026-10-09 design/protocol gates: protocol selection and this bounded implementation are no longer undecided or blocked. It does not approve every later surface or declare the MVP release-ready.
 
+**Planning clarification (2026-10-31):** the next agent should follow the [implementation-agent handoff](#implementation-agent-handoff--2026-10-31), not restart protocol selection or recreate the committed text-client scaffold. Target the **current stable macOS release**; backward compatibility with macOS 13 or other older releases is not required. This update documents the work, not a new implementation, native validation or deployment.
+
 Broader product requirements, **not completed by this MVP**:
 
 - Native Bear/conversation discovery and hat-aware interaction, with a clear distinction between pending admission, executable owned conversations, and read-only history.
@@ -18,6 +20,7 @@ Broader product requirements, **not completed by this MVP**:
 - Docket Jobs, tasks, progress, questions/approvals and authorized lifecycle controls, with artifacts/evidence linked to their canonical owners.
 - Bear administration for authorized humans: identify the initial subset of hats, model settings, Connections, membership and review workflows rather than automatically port every operator page.
 - Native login/session handling, connection/error/reconnect UX, and optionally viewing the same authorized conversation from more than one client.
+- A capable chat surface must accommodate **subagents, structured permission requests, local file/folder references, and explicitly enabled local Wasmer sandbox work**. These are retained requirements, not delivered features of the text-only checkpoint. Sequence them as described in the handoff; do not silently drop them or imply that protocol support implements their runtime behavior.
 - Continued macOS helper install/update/repair, client setup and diagnostics, isolated from remote-client logic. Keep reusable Apple UI/state portable, but do not add an iOS/iPadOS delivery milestone yet.
 
 Explicit non-goals:
@@ -60,7 +63,7 @@ Provider keys remain behind runtime credential wrappers and canonical Connection
 - **Direct BearWire is not the human OAuth API today.** Its current authentication requires a Bear-scoped Armature token and its methods encode trusted work-surface/session obligations. Reusing the Den runtime behind a human channel edge is preferable to pretending the Apple client is an armature or relaxing that authentication contract.
 - **AHP versus AG-UI:** AG-UI supplies useful run/event/shared-state vocabulary. AHP's stateful session/chat resources, snapshots, ordered actions and reconnect model are a closer fit for a long-lived native conversation browser, with an [upstream Swift client](https://github.com/microsoft/agent-host-protocol/tree/spec/v1.0.0/clients/swift/AgentHostProtocol) available as integration evidence. This is a fit/maintenance decision, not a claim that AG-UI cannot support Swift or that AHP is more exhaustive. Neither protocol owns Den authority or Docket state.
 - **Review baseline:** upstream [AHP tag `spec/v1.0.0`](https://github.com/microsoft/agent-host-protocol/tree/spec/v1.0.0). The wire negotiates `1.0.0`; do not infer optional/experimental features from that version alone. The current `BearsClient` is a small custom Swift implementation with **no AHP SDK dependency**, not the complete upstream host/client SDK.
-- **Agenthesia is reference-only.** Its GPL-3.0 licensing and macOS 26 target are not a drop-in fit for Bears' [PolyForm Noncommercial license](../../LICENSE.md) and macOS 13 baseline. Do not copy or link its code without a licensing change or separately compatible permission; observing UX/protocol ideas is not code reuse. It is not a dependency of this implementation.
+- **[Agenthesia](https://github.com/anesthetised/agenthesia) is reference-only pending licensing review.** Its GPL-3.0 code is not a drop-in dependency under Bears' [PolyForm Noncommercial license](../../LICENSE.md). Do not copy or link it without compatible licensing/permission; independently implementing UX/protocol ideas is different from code reuse. Its modern macOS target is **not a blocker**: older macOS compatibility is no longer required. Evaluate reusable components narrowly, including their transitive licenses, ACP/process assumptions and independently writable local transcript store; do not adopt the entire client architecture merely to reuse its UI. No Agenthesia code is currently a dependency.
 
 ## First slice in source — not a released app
 
@@ -100,7 +103,7 @@ The implementation effort reports these focused results (not a serving deploymen
 
 ## Remaining delivery and acceptance
 
-- [ ] Run the added macOS CI lane and type-check/test `Bears`; verify the supported Apple Silicon/macOS 13 baseline and record native results.
+- [ ] Choose and record the current stable macOS/Xcode/Swift baseline; update deployment targets, native CI and app-bundle minimum together. Run the native CI lane and type-check/test `Bears` on that baseline. Do not spend effort preserving macOS 13 compatibility.
 - [ ] Exercise browser consent/cancel/state denial, Keychain save/load/removal failure, hourly reauthorization and local logout against an actual configured Den.
 - [ ] Verify member/profile/conversation navigation, explicit hat-bound creation/retry, read-only denial, text streaming/stop, partial failure, reconnect without send replay, and next-turn canonical history with a live provider. Repeat ordinary chat with no helper installed.
 - [ ] Validate actual ingress/WebSocket Upgrade and shared-cookie/login configuration; test scope, source, membership and hat denial at the deployed boundary. Build a DMG and test its URL callback, signing and distribution separately.
@@ -110,6 +113,75 @@ The implementation effort reports these focused results (not a serving deploymen
 - [ ] Review native accessibility/error UX and release engineering; any future iOS/iPadOS UI, local-work integration, multi-Den UX or offline mode is separate work. No actual iOS target, local sandbox or queued-offline mutation support is delivered.
 
 The former design-first gates are superseded for the authorized text MVP, not retroactively satisfied for every broader requirement. Future slices still need bounded contracts, denial/consistency tests and explicit scope review; full AHP conformance is not an MVP exit criterion.
+
+## Implementation-agent handoff — 2026-10-31
+
+### Mandate and starting point
+
+Deliver a usable native Bears client on **current macOS**, starting from the existing code rather than another scaffold. The first release journey is: authenticate with Den → browse accessible Bears → inspect a high-level Bear profile → open authorized history or create a conversation with an explicit hat → chat. Profile details, memory inspection, Bear-admin editing and Docket task-tree management are not prerequisites for this first journey.
+
+The repository advanced beyond the original installer while this work was researched. Inspect these committed checkpoints and the current working tree before changing code:
+
+- `34bfb7948` — portable typed Den/AHP Swift client core.
+- `bc3633f77` — OAuth-authenticated native AHP edge and canonical channel-turn persistence.
+- `36ef03b78` — native Bear browser, PKCE sign-in and text conversation UI.
+- `9a8a34a10` — selected architecture, setup instructions and outstanding acceptance.
+
+They establish a **starting implementation**, not native-Mac or live-provider acceptance. The dated validation checkpoint above is historical evidence; rerun applicable checks rather than inheriting its counts as new results. Preserve unrelated work, especially concurrent Den memory/runtime changes.
+
+### Platform and reuse policy
+
+- **Current stable macOS is sufficient.** At implementation start, identify and record the actual production macOS release and compatible Xcode/Swift SDK. New native APIs are welcome; no old-macOS fallback or availability-wrapper project is required. Do not assume a numeric OS version from this document or use an unreleased beta by default.
+- Update [`Package.swift`](../../apps/apple/Bears/Package.swift), the bundle minimum in [`build-dmg.sh`](../../packaging/macos/build-dmg.sh), and the [Apple CI runner/toolchain](../../.github/workflows/apple-client.yml) consistently. Their existing macOS 13 / older CI settings describe the source checkpoint, **not the future compatibility requirement**. Record the chosen baseline in the build guide. Do not claim Intel support without testing it; the current preview gates UI to Apple Silicon.
+- macOS ships first. Keep authentication, typed API/protocol models and transcript reduction independent of AppKit, subprocess launching and helper installation so a future iOS UI can reuse them. An iOS target, local iOS executor and App Store distribution are not required now; do not preserve old iOS/toolchain versions as an unstated constraint either.
+- First assess the existing implementation and the upstream AHP Swift client at a pinned compatible release. Retain the custom subset or adopt the SDK based on conformance, maintenance and licensing evidence; a rewrite or SDK migration is not itself a deliverable. Agenthesia can inform interaction design, but modern-OS support does not resolve its licensing or canonical-state differences.
+
+### Work package 1 — finish and accept the native MVP
+
+| Journey | Required outcome and acceptance |
+| --- | --- |
+| Connect and OAuth | Configurable Den API root/public client ID; system-browser Authorization Code + S256 PKCE; exact callback and state checks; Keychain persistence; consent cancellation, expiry/revocation and storage failures are recoverable. No embedded secret, provider key or Armature token. Reauthorization on expiry is acceptable for this slice; do not claim refresh or server logout without implementing them. |
+| Browse Bears | Show only current authorized memberships; loading, no-membership, denied and unavailable states are explicit. Recheck access after membership/authentication changes. |
+| High-level profile | Name, description/charter as a Bear property, shared hat summaries and the human's relevant membership/access. Do not expose private hat prompts, runtime configuration or memory. A charter is not a separate entity. |
+| Existing conversations | Authorized canonical history, stable identity, pagination/oversized-history handling and visible read-only status. Distinguish ordinary chat from Work history; another owner's inspectable transcript is not executable. |
+| New conversation | Explicit Bear and hat; useful empty-hat/error UX; atomic owner/hat binding. Retrying an uncertain creation uses the same request identity and cannot double-create or re-hat an existing conversation. |
+| Engage in chat | Native readable transcript/composer, streaming, working/error state, cancellation and reconnection. Distinguish submitted from accepted. Preserve drafts where safe; never silently resend uncertain input. Live and reloaded history agree, and first/next model requests contain each user/assistant/tool exchange exactly once. |
+| Real app delivery | Build/test with the selected current macOS toolchain; verify keyboard/accessibility behavior and packaged OAuth callback. Run the complete journey against a configured Den and real provider **without an installed helper**. Validate actual HTTPS/WebSocket ingress, then record packaging/signing limitations separately from development-build success. |
+
+Start by running the [build/setup and native tests](../../apps/apple/Bears/BUILDING.md). Fix real compile/runtime/UX failures in the existing code; do not add a competing session model, database or protocol just to get a demo running. Reconcile native UI, API capability metadata and documentation if any supported behavior changes. No Compose edit, deployment, code signing credential or external-provider credential is implied by this planning handoff.
+
+**Exit:** a working Mac build and reproducible first-release walkthrough, with evidence for the journeys above, explicit remaining limitations and no-helper operation. Text-only fixtures, syntax checks and an unexecuted CI definition do not pass this gate. Full AHP feature coverage is not required.
+
+### Work package 2 — structured interaction and subagents
+
+These are required capabilities of the growing chat client, not reasons to reroute all human chat through ACP. Design the bounded Den mappings before implementing UI controls:
+
+- **Permissions/questions:** project Den's canonical run/tool/obligation identities into the supported AHP confirmation/input shapes. Render actionable cards with scope, target, pending/accepted/denied/expired state and truthful tool status. Human answers go to the canonical service; app memory or an optimistic button state cannot grant permission. Support one-time decisions first; persistent choices require Den-owned policy and exact scope. Test denial, cancellation, stale/repeated answers, authorization loss and two clients answering one obligation. Unsupported requests fail explicitly, never auto-approve or hang invisibly.
+- **Subagents:** first identify/implement real delegation and typed parent-run/tool/child identities in Den, then project the supported AHP child-chat/origin/result relationships. Render progress, result/failure and navigation back to the parent while preserving visibility and ownership. Do not synthesize child agents from status text, task trees or ordinary tools. Specify cancellation propagation and durable replay; an AHP child-chat type alone does not provide delegation execution.
+- **Tool activity:** render typed calls/results/errors without flattening them into assistant prose. Persist all model-relevant tool exchanges and finalize them on completion, failure and cancellation before reporting the turn settled. Use existing runtime/coordinator behavior; no second loop owned by the UI or protocol edge.
+- **Multi-client behavior:** extend canonical subscriptions and snapshot/gap recovery as needed for these controls. Current connection-local text behavior is not a durable shared approval/session system. A second observer must not create another model run or inherit execution authority.
+
+**Exit:** protocol fixtures plus service/integration tests cover live and reloaded interactions, permission races and actual delegated execution. Advertise only the capabilities actually implemented at both ends.
+
+### Work package 3 — local references and Wasmer work surface
+
+A file/folder link, uploaded bytes and execution authority are **three different things**. Add them deliberately rather than embedding control instructions in chat text:
+
+1. **References:** native file/folder selection with removable typed reference chips and useful local navigation. Retain security-scoped access/bookmarks locally where required. A `file://` URI is not readable by Den or another device, and a selected folder is not an implicit recursive read/write grant. Use typed AHP/resource/Den metadata, not transcript sentinels. Specify whether each reference is local-only, uploaded, or available through an explicitly attached executor.
+2. **Content:** if the model needs bytes, use separately authorized transfer or a bounded local-read operation. Define audience, MIME/size/integrity limits, retention and model-delivery behavior. Show what leaves the Mac and test denied/out-of-scope paths and content. Do not silently upload folder trees or interpret a displayed link as a grant.
+3. **Trusted execution attachment:** design one explicit surface binding to the authenticated human, canonical conversation/source, hat, executor identity and allowed roots/operations. Reuse descriptor-owned routing and Den obligations. Decide in a bounded spike whether the macOS executor extends `bear-armature` or uses a focused embedded Wasmer component; document that choice. Ordinary AHP chat remains usable when the attachment is absent. ACP/BearWire is an option **inside this local-work integration**, not a prerequisite for the shared conversation client.
+4. **Wasmer backend:** evaluate the maintained embedding API/version/license and supported WASI subset on current macOS. Define lifecycle, workspace/mount mapping, symlink/path enforcement, filesystem/network ceilings, CPU/fuel/memory/output/time limits, cancellation and artifact export. Keep provider/runtime credentials outside sandbox guest memory/environment. A sandbox cannot substitute unrestricted host execution when a module or capability is unsupported. Real shell/git/toolchain workloads are not assumed to work merely because a Wasm module runs.
+5. **Platform feasibility:** verify signing, runtime compilation/AOT/JIT and distribution requirements for the chosen engine. Keep a future iOS path in mind, but do not claim iOS sandbox feasibility, entitlements or distribution support from a macOS result. Remote Den/Docket Work remains a separate execution surface; local Wasmer is not another owner of Jobs or task state.
+
+**Exit:** a real module executes through the explicitly enabled sandbox surface, scoped reads/writes and network denials are tested, resource limits/cancellation work, and outputs/artifacts can be inspected through the chat. The same conversation still works with local execution disabled. Report unsupported workloads/platforms honestly.
+
+### Work package 4 — later product surfaces
+
+After the first chat journeys, design Docket Job/task-tree inspection and explicit human commands over canonical JSON APIs, preserving revisions, attempts and settlement. Then scope high-level Bear administration and deeper profile/memory inspection separately. Neither AHP automation channels nor local sandbox state replace Docket. Recorded media, notifications, iOS UI, multi-Den UX and offline mutations need their own bounded scope decisions; live voice/video and external agent federation remain excluded.
+
+### Suggested implementation-agent brief
+
+> Continue `apps/apple/Bears` using this roadmap's implementation-agent handoff. AHP is selected for conversation interaction; versioned JSON APIs handle discovery and human commands, and ACP/BearWire remains optional local work. Target current stable macOS/Xcode, not old macOS compatibility. Inspect the committed native client and Den edge, run a native build/tests, and finish Work package 1 before expanding features. Preserve the required permission/subagent/reference/Wasmer path in packages 2–3 without advertising unfinished support. Reuse canonical Den state and existing services; do not recreate the app, relax source/hat authority, copy GPL code without licensing resolution, or change Compose/deploy unasked. Record verified behavior, limitations and the next bounded work package.
 
 ## Relationship to earlier plans
 

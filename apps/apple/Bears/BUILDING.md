@@ -4,12 +4,14 @@ The [active app plan](../../../docs/roadmap/MACOS_BEARS_CLIENT_APP_PLAN.md) sele
 
 ## Prerequisites and targets
 
-- Apple Silicon Mac running macOS 13+ for the preview UI (Intel displays an unsupported-architecture screen).
-- Xcode with Swift 5.10 or a compatible toolchain (for example Xcode 15.3+).
+- Apple Silicon Mac running the **current stable macOS release** for the next implementation/acceptance milestone (the existing UI displays an unsupported-architecture screen on Intel).
+- A compatible current stable Xcode/Swift toolchain. Record the actual OS/Xcode/Swift versions used; preserving older macOS releases or Swift 5.10 is not a requirement.
 - A reachable Den API with the matching native routes and a manually registered public OAuth client (below).
 - **No `bear-armature`, ACP client, local workspace or sandbox is required for remote login/chat.** Optional Armature settings retain the earlier install/repair workflow.
 
 `Package.swift` exposes the platform-neutral `BearsClient` library and, on macOS, the `Bears` executable backed by `BearsApp`. Strict concurrency checking is enabled. The manifest's iOS deployment declaration is shared-core groundwork, not an actual iOS app target or evidence of an iOS build. `Shared/Client/` has no upstream AHP SDK dependency; the custom wire models target the bounded `spec/v1.0.0` subset, not every AHP host capability.
+
+**Platform planning update (2026-10-31):** the source checkpoint still declares macOS 13 / Swift tools 5.10, the DMG script sets a macOS 13 minimum, and CI selects an older macOS runner. These are existing settings, not requirements to preserve. The [implementation-agent handoff](../../../docs/roadmap/MACOS_BEARS_CLIENT_APP_PLAN.md#implementation-agent-handoff--2026-10-31) authorizes choosing a current-stable baseline and aligning package, bundle and CI in the implementation change. No deployment-target or toolchain code is changed by this documentation update; the historical test versions below remain evidence only for their original runs.
 
 ## Den and OAuth setup
 
