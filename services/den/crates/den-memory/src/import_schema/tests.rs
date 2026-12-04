@@ -27,14 +27,23 @@ impl Fixture {
 }
 
 #[test]
-fn current_and_legacy_generic_views_are_the_only_accepted_generic_definitions() {
-    for definition in [
-        GENERIC_MEMORY_RECORDS_VIEW_SQL,
-        LEGACY_GENERIC_MEMORY_RECORDS_VIEW_SQL,
+fn v4_v5_v6_and_v7_canonical_generic_views_remain_importable() {
+    // V1–v3 may omit the view entirely (covered by the legacy-schema fixture below).
+    for (versions, definition) in [
+        ("v4/v5", LEGACY_GENERIC_MEMORY_RECORDS_VIEW_SQL),
+        ("v6", V6_GENERIC_MEMORY_RECORDS_VIEW_SQL),
+        ("v7", GENERIC_MEMORY_RECORDS_VIEW_SQL),
     ] {
         let stored = definition.replacen("CREATE VIEW IF NOT EXISTS", "CREATE VIEW", 1);
-        assert!(canonical_view_definition("generic_memory_records", &stored));
+        assert!(
+            canonical_view_definition("generic_memory_records", &stored),
+            "rejected canonical {versions} import view"
+        );
     }
+    assert_ne!(
+        normalized_view_sql(GENERIC_MEMORY_RECORDS_VIEW_SQL),
+        normalized_view_sql(V6_GENERIC_MEMORY_RECORDS_VIEW_SQL)
+    );
     assert!(!canonical_view_definition(
         "generic_memory_records",
         MEMORY_LINKS_VIEW_SQL

@@ -13,6 +13,7 @@ use den_protocol::{
     ToolCallFinishStatus,
 };
 use den_service::bears::RuntimeContextLabel;
+use den_service::conversation::events::ConversationOutputProtection;
 use futures::Stream;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -85,6 +86,7 @@ pub struct NativeWebChatLoopStream {
     turn_start_message_len: usize,
     transcript_persisted: bool,
     managed_persistence: bool,
+    output_protection: ConversationOutputProtection,
     pending_persistence: Option<futures::future::BoxFuture<'static, Result<(), DenError>>>,
 }
 
@@ -121,6 +123,19 @@ impl NativeWebChatLoopStream {
             .get(&runtime.session_key)
             .map(|session| Duration::from_millis(session.turn_budget.max_wall_clock_ms))
             .unwrap_or(WEB_CHAT_TURN_BUDGET);
+        let output_protection = runtime
+            .session_store
+            .get(&runtime.session_key)
+            .map(|session| {
+                ConversationOutputProtection::new(
+                    session.context_dependencies.clone(),
+                    session
+                        .personal_recall
+                        .as_ref()
+                        .and_then(|recall| recall.output_authority()),
+                )
+            })
+            .unwrap_or_default();
         Self {
             runtime,
             phase: LoopPhase::Streaming(initial),
@@ -132,6 +147,7 @@ impl NativeWebChatLoopStream {
             turn_start_message_len,
             transcript_persisted: false,
             managed_persistence: false,
+            output_protection,
             pending_persistence: None,
         }
     }
@@ -165,18 +181,30 @@ impl NativeWebChatLoopStream {
         self.pending_out.clear();
     }
 
-    pub(super) fn current_turn_messages(&self) -> Vec<ChatMessage> {
-        self.runtime
+    pub(super) fn current_turn_snapshot(
+        &self,
+    ) -> Result<(Vec<ChatMessage>, ConversationOutputProtection), DenError> {
+        let session = self
+            .runtime
             .session_store
             .get(&self.runtime.session_key)
-            .map(|session| {
-                session
-                    .messages
-                    .into_iter()
-                    .skip(self.turn_start_message_len)
-                    .collect()
-            })
-            .unwrap_or_default()
+            .ok_or_else(|| {
+                DenError::Authorization("Channel output session is unavailable.".into())
+            })?;
+        let mut protection = self.output_protection.clone();
+        protection.union_from(&ConversationOutputProtection::new(
+            session.context_dependencies.clone(),
+            session
+                .personal_recall
+                .as_ref()
+                .and_then(|recall| recall.output_authority()),
+        ))?;
+        let messages = session
+            .messages
+            .into_iter()
+            .skip(self.turn_start_message_len)
+            .collect();
+        Ok((messages, protection))
     }
 
     fn persist_completed_turn(&mut self) {
@@ -220,8 +248,9 @@ impl NativeWebChatLoopStream {
 
     fn schedule_tool_persistence(&mut self) {
         let runtime = self.runtime.clone();
-        let messages = self.current_turn_messages();
+        let snapshot = self.current_turn_snapshot();
         self.pending_persistence = Some(Box::pin(async move {
+            let (messages, output_protection) = snapshot?;
             super::channel_turn::tool_transcript::ToolTranscript {
                 pool: &runtime.pool,
                 bear: runtime.bear_id,
@@ -229,6 +258,7 @@ impl NativeWebChatLoopStream {
                 external: &runtime.conversation_id,
                 session: &runtime.session_id,
                 request: &runtime.request_id,
+                output_protection,
             }
             .persist(&messages)
             .await
@@ -552,6 +582,32 @@ impl Stream for NativeWebChatLoopStream {
                     Poll::Pending => return Poll::Pending,
                 },
                 LoopPhase::Streaming(stream) => match stream.as_mut().poll_next(cx) {
+                    Poll::Ready(Some(Ok(RuntimeStreamEvent::ContextDependencies {
+                        session_key,
+                        dependencies,
+                    }))) => {
+                        if session_key.as_str() != self.runtime.session_key {
+                            self.phase = LoopPhase::Finished;
+                            return Poll::Ready(Some(Err(DenError::Authorization(
+                                "Output dependency session does not match this channel.".into(),
+                            ))));
+                        }
+                        let authority =
+                            crate::native_runtime::personal_output_authority_for_session(
+                                &session_key,
+                                self.runtime.bear_id,
+                                self.runtime.user_id,
+                            );
+                        if let Err(error) = self.output_protection.observe(&dependencies, authority)
+                        {
+                            self.phase = LoopPhase::Finished;
+                            return Poll::Ready(Some(Err(error)));
+                        }
+                        return Poll::Ready(Some(Ok(RuntimeStreamEvent::ContextDependencies {
+                            session_key,
+                            dependencies,
+                        })));
+                    }
                     Poll::Ready(Some(Ok(
                         event @ RuntimeStreamEvent::Semantic(RuntimeSemanticEvent::TurnCompleted {
                             ..
@@ -633,6 +689,26 @@ impl Stream for NativeWebChatLoopStream {
     }
 }
 
+impl Drop for NativeWebChatLoopStream {
+    fn drop(&mut self) {
+        if self.managed_persistence {
+            return;
+        }
+        if !self.transcript_persisted {
+            self.finish_execution();
+            self.transcript_persisted = true;
+            self.schedule_tool_persistence();
+        }
+        if let Some(persistence) = self.pending_persistence.take() {
+            tokio::spawn(async move {
+                if persistence.await.is_err() {
+                    tracing::warn!("Interrupted channel tool transcript could not be persisted");
+                }
+            });
+        }
+    }
+}
+
 async fn execute_one_web_chat_den_tool(
     runtime: &NativeWebChatLoopRuntime,
     call: ChatToolCall,
@@ -701,18 +777,21 @@ async fn execute_one_web_chat_den_tool(
         };
         match runtime
             .tool_invoker
-            .invoke(crate::native_runtime::RuntimeToolInvocation {
-                tool_name: canonical,
-                arguments: args,
-                context: tool_context,
-                origin: den_core::TurnExecutionOrigin::ChannelConversation,
-                effective_policy: den_core::EffectivePolicy::compile_for_origin(
-                    den_core::TurnExecutionOrigin::ChannelConversation,
-                    den_core::Governance::Interactive,
-                ),
-                origin_run_id: None,
-                tool_call_id: crate::turn_ids::ToolCallId::new(call.id.clone())?,
-            })
+            .invoke_for_session(
+                den_core::ids::AgentLoopSessionKey::new(runtime.session_key.clone()),
+                crate::native_runtime::RuntimeToolInvocation {
+                    tool_name: canonical,
+                    arguments: args,
+                    context: tool_context,
+                    origin: den_core::TurnExecutionOrigin::ChannelConversation,
+                    effective_policy: den_core::EffectivePolicy::compile_for_origin(
+                        den_core::TurnExecutionOrigin::ChannelConversation,
+                        den_core::Governance::Interactive,
+                    ),
+                    origin_run_id: None,
+                    tool_call_id: crate::turn_ids::ToolCallId::new(call.id.clone())?,
+                },
+            )
             .await
         {
             Ok(value) => serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string()),

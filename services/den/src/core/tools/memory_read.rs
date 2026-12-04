@@ -17,17 +17,19 @@ use crate::{
     errors::{CustomError, DenError},
 };
 use den_core::ids::BearId;
-use den_memory::{scoped, tools as sqlite_memory, AccessContext, MemoryStoreManager};
+use den_memory::{scoped, tools as sqlite_memory, AccessContext, MemorySource, MemoryStoreManager};
 use den_service::bears::{
     hats::memory_binding::{self, ResolvedMemoryBinding},
     RuntimeContextLabel,
 };
+use den_service::personal_memory::{output_authorization_denied, PersonalOutputAuthority};
 
 /// Concrete [`RoleMemoryStore`] over the native SQLite memory runtime.
 pub(crate) struct DenRoleMemoryStore<'a> {
     pool: &'a PgPool,
     config: &'a Config,
     stores: &'a MemoryStoreManager,
+    memory_authority: Option<PersonalOutputAuthority>,
 }
 
 impl<'a> DenRoleMemoryStore<'a> {
@@ -40,6 +42,49 @@ impl<'a> DenRoleMemoryStore<'a> {
             pool,
             config,
             stores,
+            memory_authority: None,
+        }
+    }
+
+    pub(crate) fn with_memory_authority(
+        mut self,
+        authority: Option<PersonalOutputAuthority>,
+    ) -> Self {
+        self.memory_authority = authority;
+        self
+    }
+
+    fn authority_for(
+        &self,
+        context: &DenToolInvocationContext,
+        grant: scoped::MemoryReadGrant,
+    ) -> Result<Option<&PersonalOutputAuthority>, DenError> {
+        let Some(authority) = self.memory_authority.as_ref() else {
+            return Ok(None);
+        };
+        let MemorySource::Conversation(conversation_id) = grant.source() else {
+            return Err(output_authorization_denied());
+        };
+        authority.require_destination(
+            context.bear_id,
+            Some(context.user_id),
+            Some(conversation_id),
+        )?;
+        Ok(Some(authority))
+    }
+
+    async fn access_context(
+        &self,
+        context: &DenToolInvocationContext,
+        grant: scoped::MemoryReadGrant,
+    ) -> Result<AccessContext, DenError> {
+        match self.authority_for(context, grant)? {
+            Some(authority) => {
+                authority
+                    .memory_access_context(self.pool, grant.source())
+                    .await
+            }
+            None => Ok(AccessContext::empty()),
         }
     }
 
@@ -92,7 +137,8 @@ impl RoleMemoryStore for DenRoleMemoryStore<'_> {
     ) -> Result<Value, DenError> {
         let ResolvedMemoryBinding::Bound(grant) = self.binding(context, role).await?;
         let store = self.stores.store_for_bear(context.bear_id).await?;
-        let records = scoped::read_path(&store, grant, &AccessContext::empty(), path, 20).await?;
+        let access = self.access_context(context, grant).await?;
+        let records = scoped::read_path(&store, grant, &access, path, 20).await?;
         Ok(sqlite_memory::render_memory_read(path, records))
     }
 
@@ -103,7 +149,8 @@ impl RoleMemoryStore for DenRoleMemoryStore<'_> {
     ) -> Result<Value, DenError> {
         let ResolvedMemoryBinding::Bound(grant) = self.binding(context, role).await?;
         let store = self.stores.store_for_bear(context.bear_id).await?;
-        let paths = scoped::browse(&store, grant, &AccessContext::empty()).await?;
+        let access = self.access_context(context, grant).await?;
+        let paths = scoped::browse(&store, grant, &access).await?;
         let children: Vec<Value> = paths.into_iter().map(|path| {
             json!({ "name": path.rsplit('/').next().unwrap_or(&path), "path": path, "type": "file" })
         }).collect();
@@ -121,7 +168,8 @@ impl RoleMemoryStore for DenRoleMemoryStore<'_> {
         // Until the derived index is access-gated at turn time, do not union
         // potentially stale vector/graph hits into a bound session's results.
         let store = self.stores.store_for_bear(context.bear_id).await?;
-        let records = scoped::search(&store, grant, &AccessContext::empty(), query, limit).await?;
+        let access = self.access_context(context, grant).await?;
+        let records = scoped::search(&store, grant, &access, query, limit).await?;
         let hits: Vec<Value> = records
             .into_iter()
             .map(|record| {
@@ -152,7 +200,8 @@ impl RoleMemoryStore for DenRoleMemoryStore<'_> {
     ) -> Result<(Value, PromptMemoryVisibility), DenError> {
         let ResolvedMemoryBinding::Bound(grant) = self.binding(context, role).await?;
         let store = self.stores.store_for_bear(context.bear_id).await?;
-        let paths = scoped::browse(&store, grant, &AccessContext::empty()).await?;
+        let access = self.access_context(context, grant).await?;
+        let paths = scoped::browse(&store, grant, &access).await?;
         Ok((
             json!({
                 "configured": true, "available": true, "storage": "sqlite", "scope": "bound",
@@ -170,6 +219,22 @@ impl RoleMemoryStore for DenRoleMemoryStore<'_> {
         entry: RoleMemoryEntryWrite,
     ) -> Result<Value, DenError> {
         let ResolvedMemoryBinding::Bound(grant) = self.binding(context, role).await?;
+        if let Some(authority) = self.authority_for(context, grant)? {
+            let row = authority
+                .append_personal_context_record(self.pool, grant.source(), role.as_str(), entry)
+                .await?;
+            return Ok(json!({
+                "bear_id": context.bear_id,
+                "profile": role.as_str(),
+                "kind": row.kind,
+                "entry_id": row.memory_id,
+                "path": row.logical_path,
+                "sequence_no": row.sequence_no,
+                "storage": "sqlite",
+                "lifecycle_status": row.lifecycle_status,
+                "freshness_trend": row.freshness_trend,
+            }));
+        }
         let written = sqlite_memory::sqlite_write_source_entry(
             self.stores,
             context.bear_id,

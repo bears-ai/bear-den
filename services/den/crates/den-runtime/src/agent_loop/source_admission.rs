@@ -1,6 +1,7 @@
 //! Effect-time admission of ordinary inference and continuation sources.
 
 use den_core::{
+    context_dependencies::ContextDependencies,
     execution_context::RuntimeContextLabel,
     ids::{BearId, UserId},
     DenError, TurnExecutionOrigin,
@@ -8,12 +9,12 @@ use den_core::{
 use den_docket::{work_runs, DocketService, PgDocketService};
 use den_service::{
     bears::hats::{memory_binding, turn_binding::NativeTurnSource},
-    conversation::{dependencies::ContextDependencies, persistence, viewer::ConversationViewer},
+    conversation::{persistence, viewer::ConversationViewer},
 };
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::AgentLoopSession;
+use super::{AgentLoopSession, RuntimePersonalRecall};
 
 #[derive(Clone, Copy)]
 pub struct OrdinarySessionSource<'a> {
@@ -25,6 +26,7 @@ pub struct OrdinarySessionSource<'a> {
     pub client_session_id: &'a str,
     pub work_run_id: Option<Uuid>,
     pub context_dependencies: &'a ContextDependencies,
+    pub personal_recall: Option<&'a RuntimePersonalRecall>,
 }
 
 impl<'a> From<&'a AgentLoopSession> for OrdinarySessionSource<'a> {
@@ -38,6 +40,7 @@ impl<'a> From<&'a AgentLoopSession> for OrdinarySessionSource<'a> {
             client_session_id: &session.client_session_id,
             work_run_id: session.work_run_id,
             context_dependencies: &session.context_dependencies,
+            personal_recall: session.personal_recall.as_ref(),
         }
     }
 }
@@ -57,7 +60,24 @@ pub async fn require_ordinary_session_source(
     pool: &PgPool,
     session: OrdinarySessionSource<'_>,
 ) -> Result<NativeTurnSource, DenError> {
-    session.context_dependencies.require_unrestricted_reuse()?;
+    if let Some(recall) = session.personal_recall {
+        recall.require_matches(session)?;
+    } else {
+        session.context_dependencies.require_unrestricted_reuse()?;
+    }
+    let source = resolve_ordinary_session_source(pool, session).await?;
+    if let Some(recall) = session.personal_recall {
+        recall
+            .authorize_source(source, session.context_dependencies)
+            .await?;
+    }
+    Ok(source)
+}
+
+async fn resolve_ordinary_session_source(
+    pool: &PgPool,
+    session: OrdinarySessionSource<'_>,
+) -> Result<NativeTurnSource, DenError> {
     session.origin.require_ordinary_session()?;
     if den_core::EffectivePolicy::compile_for_origin(
         session.origin,

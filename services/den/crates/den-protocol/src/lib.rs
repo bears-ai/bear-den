@@ -296,6 +296,13 @@ pub enum RuntimeSemanticEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuntimeStreamEvent {
+    /// Server-only dependency observation, ordered before the payload it protects.
+    /// Never serialize this into provider, client, transcript, or diagnostic content.
+    #[serde(skip)]
+    ContextDependencies {
+        session_key: den_core::ids::AgentLoopSessionKey,
+        dependencies: den_core::context_dependencies::ContextDependencies,
+    },
     Semantic(RuntimeSemanticEvent),
     /// Process-local liveness observation emitted when the provider stream yields bytes.
     /// Projection layers must not persist or expose this as transcript/BearWire content.
@@ -304,6 +311,10 @@ pub enum RuntimeStreamEvent {
         value: serde_json::Value,
     },
 }
+
+#[cfg(test)]
+#[path = "context_dependency_tests.rs"]
+mod context_dependency_tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuntimeErrorCategory {

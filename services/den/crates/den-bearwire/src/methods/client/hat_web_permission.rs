@@ -8,10 +8,17 @@ use den_core::{
     tools::{constants::DEN_WEB_FETCH, descriptor::builtin_den_tool_descriptor_for_provider_name},
 };
 use den_http::errors::CustomError;
-use den_service::{bears::hats::access, conversation::persistence};
+use den_service::{
+    bears::hats::access,
+    conversation::{events::ConversationOutputProtection, persistence},
+};
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
+
+#[cfg(test)]
+#[path = "hat_web_permission/output_tests.rs"]
+mod output_tests;
 
 #[cfg(test)]
 #[path = "hat_web_permission/tests.rs"]
@@ -45,15 +52,19 @@ pub(super) fn validate_decision(
     Ok(())
 }
 
-pub(super) fn validate_destination(obligation_payload: &Value) -> Result<(), CustomError> {
+fn destination(obligation_payload: &Value) -> Result<access::HttpsHost, CustomError> {
     let raw_url = obligation_payload
         .pointer("/arguments/url")
         .and_then(Value::as_str)
         .ok_or_else(|| CustomError::ValidationError("web_fetch approval has no URL".into()))?;
-    access::HttpsHost::from_https_url(raw_url)?;
-    Ok(())
+    Ok(access::HttpsHost::from_https_url(raw_url)?)
 }
 
+pub(super) fn validate_destination(obligation_payload: &Value) -> Result<(), CustomError> {
+    destination(obligation_payload).map(|_| ())
+}
+
+#[cfg(test)]
 pub(super) async fn persist(
     pool: &PgPool,
     bear_id: Uuid,
@@ -62,8 +73,35 @@ pub(super) async fn persist(
     session_id: &str,
     obligation_payload: &Value,
 ) -> Result<(), CustomError> {
+    persist_with_output_protection(
+        pool,
+        bear_id,
+        user_id,
+        conversation_id,
+        session_id,
+        obligation_payload,
+        &ConversationOutputProtection::default(),
+    )
+    .await
+}
+
+pub(super) async fn persist_with_output_protection(
+    pool: &PgPool,
+    bear_id: Uuid,
+    user_id: i32,
+    conversation_id: &str,
+    session_id: &str,
+    obligation_payload: &Value,
+    output_protection: &ConversationOutputProtection,
+) -> Result<(), CustomError> {
     validate_decision(PermissionDecisionInput::AllowHatHost, obligation_payload)?;
-    validate_destination(obligation_payload)?;
+    let host = destination(obligation_payload)?;
+    let dependencies =
+        den_core::context_dependencies::ContextDependencies::from_metadata(obligation_payload)?;
+    let output_protection = output_protection
+        .clone()
+        .with_context_dependencies(&dependencies);
+    let authority = output_protection.authority_for_write()?;
     if den_docket::work_runs::get_work_run_by_session(pool, session_id)
         .await?
         .is_some()
@@ -72,24 +110,41 @@ pub(super) async fn persist(
             "a Work run cannot persist interactive hat web-fetch permissions".into(),
         ));
     }
-    let raw_url = obligation_payload
-        .pointer("/arguments/url")
-        .and_then(Value::as_str)
-        .ok_or_else(|| CustomError::ValidationError("web_fetch approval has no URL".into()))?;
     let conversation =
         persistence::get_conversation_for_external_id(pool, bear_id, conversation_id)
             .await?
             .ok_or_else(|| {
                 CustomError::ValidationError("hat approval has no canonical conversation".into())
             })?;
-    access::grant_web_fetch_host_for_own_conversation(
-        pool,
-        BearId::new(bear_id),
-        conversation.id,
-        UserId::new(user_id),
-        raw_url,
-        true,
-    )
-    .await?;
+    let conversation_id = conversation.id;
+    if let Some(authority) = authority {
+        authority.require_destination(bear_id, Some(user_id), Some(conversation_id))?;
+        authority
+            .with_pg(pool, move |connection| {
+                Box::pin(async move {
+                    access::grant_web_fetch_host_for_own_conversation_on(
+                        connection,
+                        BearId::new(bear_id),
+                        conversation_id,
+                        UserId::new(user_id),
+                        &host,
+                        true,
+                    )
+                    .await
+                })
+            })
+            .await?;
+    } else {
+        let mut connection = pool.acquire().await?;
+        access::grant_web_fetch_host_for_own_conversation_on(
+            &mut connection,
+            BearId::new(bear_id),
+            conversation_id,
+            UserId::new(user_id),
+            &host,
+            true,
+        )
+        .await?;
+    }
     Ok(())
 }

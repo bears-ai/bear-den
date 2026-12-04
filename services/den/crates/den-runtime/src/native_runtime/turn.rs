@@ -5,7 +5,12 @@ use den_core::tools::{
     descriptor::builtin_den_tool_descriptor_for_provider_name,
     result_compaction::{compact_client_tool_result, ClientToolResultInput, ToolResultStatus},
 };
-use den_core::{config::Config, ids::BearId};
+use den_core::{
+    config::Config,
+    context_dependencies::ContextDependencies,
+    ids::{AgentLoopSessionKey, BearId},
+};
+use den_service::personal_memory::{PersonalContextMode, PersonalOutputAuthority};
 use std::sync::{Arc, LazyLock};
 #[cfg(feature = "test-fixtures")]
 use std::{
@@ -28,7 +33,6 @@ use den_service::{
         RuntimeContextLabel,
     },
     conversation::{
-        dependencies::ContextDependencies,
         events::{
             canonical_persistence_context, canonical_persistence_enabled_for_conversation,
             persist_canonical_conversation_record, CanonicalConversationRecord,
@@ -92,6 +96,56 @@ use den_service::conversation::persistence::PersistedTranscriptRecord;
 
 static SESSION_STORE: LazyLock<AgentLoopSessionStore> =
     LazyLock::new(AgentLoopSessionStore::default);
+
+/// Resolve only the exact live runtime session and its trusted Bear/actor pair.
+pub fn personal_output_authority_for_session(
+    key: &AgentLoopSessionKey,
+    bear_id: Uuid,
+    user_id: i32,
+) -> Option<PersonalOutputAuthority> {
+    let session = SESSION_STORE.get(key.as_str())?;
+    if session.session_key != key.as_str()
+        || session.bear_id != bear_id
+        || session.user_id != Some(user_id)
+    {
+        return None;
+    }
+    session.personal_recall.as_ref()?.output_authority()
+}
+
+/// Tool-memory dispatch distinguishes a valid generic session from a missing/mismatched key.
+/// The result contains only retained authority and the session's conservative input dependency set.
+pub fn personal_memory_authority_for_session(
+    key: &AgentLoopSessionKey,
+    bear_id: Uuid,
+    user_id: i32,
+    origin: den_core::TurnExecutionOrigin,
+) -> Result<Option<PersonalOutputAuthority>, DenError> {
+    let denied = || {
+        DenError::Authorization("Memory invocation does not match its live runtime session.".into())
+    };
+    let session = SESSION_STORE.get(key.as_str()).ok_or_else(denied)?;
+    if session.session_key != key.as_str()
+        || session.bear_id != bear_id
+        || session.user_id.unwrap_or_default() != user_id
+        || session.origin != origin
+    {
+        return Err(denied());
+    }
+    let authority = session
+        .personal_recall
+        .as_ref()
+        .and_then(|recall| recall.output_authority());
+    match authority {
+        Some(authority) => Ok(Some(
+            authority.with_context_dependencies(&session.context_dependencies),
+        )),
+        None => {
+            session.context_dependencies.require_unrestricted_reuse()?;
+            Ok(None)
+        }
+    }
+}
 
 /// A deterministic source for one native-runtime invocation in downstream
 /// integration tests. `Pending` deliberately keeps the stream open after prior
@@ -567,6 +621,13 @@ pub async fn record_native_client_tool_result(
             Some(request_id.to_string()),
             client_session_id.to_string(),
             false,
+        )
+        .with_context_dependencies(&session.context_dependencies)
+        .with_personal_output_authority(
+            session
+                .personal_recall
+                .as_ref()
+                .and_then(|recall| recall.output_authority()),
         );
         let provenance = ConversationEventProvenance::client_session(client_session_id.to_string());
         if let Some(call) = matching_call.as_ref() {
@@ -951,6 +1012,28 @@ async fn build_session_with_input(
             client_session_id,
             work_run_id,
             context_dependencies: &context_dependencies,
+            personal_recall: None,
+        },
+    )
+    .await?;
+    let personal_recall = crate::agent_loop::RuntimePersonalRecall::prepare(
+        deps.pool,
+        deps.stores,
+        if deps.config.personal_memory_recall_enabled {
+            PersonalContextMode::OwnerApprovedPreferredName
+        } else {
+            PersonalContextMode::DefaultDisabled
+        },
+        ContinuationSource {
+            bear_id,
+            user_id,
+            origin,
+            profile: defaults.context_label,
+            conversation_id,
+            client_session_id,
+            work_run_id,
+            context_dependencies: &context_dependencies,
+            personal_recall: None,
         },
     )
     .await?;
@@ -980,7 +1063,7 @@ async fn build_session_with_input(
     .await?;
     let supports_reasoning_effort = capabilities.supports_reasoning_effort;
     let include_prompt_memory = defaults.include_prompt_memory;
-    let assembled = crate::agent_loop::assemble_native_turn_with_input(
+    let assembled = crate::agent_loop::assemble_native_turn_with_personal_recall(
         AssembleTurnContext {
             pool: deps.pool,
             config: deps.config,
@@ -1004,6 +1087,7 @@ async fn build_session_with_input(
         },
         &bear,
         current_input,
+        personal_recall.as_ref(),
     )
     .await?;
     if assembled.primary_model != primary_model {
@@ -1022,6 +1106,10 @@ async fn build_session_with_input(
     let latest_recalled_memory = Some(recalled_memory_session_diagnostic(
         assembled.recall_diagnostic.as_ref(),
     ));
+    let context_dependencies = assembled.context_dependencies;
+    let protected_history = assembled.protected_history;
+    let personal_recall =
+        personal_recall.map(|recall| recall.with_dependencies(&context_dependencies));
     let messages = assembled.messages;
     let budget_components = assembled.budget_components;
     let cached_activity_plan_projection = assembled.cached_activity_plan_projection;
@@ -1183,6 +1271,8 @@ async fn build_session_with_input(
         technical_budget_recovery_start_payload,
         messages,
         context_dependencies,
+        personal_recall,
+        protected_history,
         tools,
         budget_components,
         model: model.clone(),
@@ -1524,6 +1614,7 @@ pub async fn start_native_turn_event_stream(
             client_session_id,
             work_run_id,
             context_dependencies: &ContextDependencies::default(),
+            personal_recall: None,
         },
         request.binding,
     )
@@ -2236,22 +2327,25 @@ async fn execute_approved_den_tool_for_session(
         },
     };
     let content = match invoker
-        .invoke(super::RuntimeToolInvocation {
-            tool_name: canonical,
-            arguments: args,
-            context,
-            origin: session.origin,
-            effective_policy: den_core::EffectivePolicy::compile_for_origin(
-                session.origin,
-                session.governance,
-            ),
-            origin_run_id: session
-                .run_id
-                .clone()
-                .map(crate::turn_ids::TurnRunId::new)
-                .transpose()?,
-            tool_call_id: crate::turn_ids::ToolCallId::new(call.id.clone())?,
-        })
+        .invoke_for_session(
+            AgentLoopSessionKey::new(session.session_key.clone()),
+            super::RuntimeToolInvocation {
+                tool_name: canonical,
+                arguments: args,
+                context,
+                origin: session.origin,
+                effective_policy: den_core::EffectivePolicy::compile_for_origin(
+                    session.origin,
+                    session.governance,
+                ),
+                origin_run_id: session
+                    .run_id
+                    .clone()
+                    .map(crate::turn_ids::TurnRunId::new)
+                    .transpose()?,
+                tool_call_id: crate::turn_ids::ToolCallId::new(call.id.clone())?,
+            },
+        )
         .await
     {
         Ok(value) => serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string()),
@@ -2576,6 +2670,10 @@ pub async fn continue_native_client_turn_event_stream(
 }
 
 #[cfg(test)]
+#[path = "../agent_loop/personal_recall/native_tests.rs"]
+mod personal_recall_tests;
+
+#[cfg(test)]
 #[path = "turn/model_configuration_tests.rs"]
 mod model_configuration_tests;
 
@@ -2869,6 +2967,8 @@ mod tests {
             run_id: None,
             technical_budget_recovery_start_payload: None,
             context_dependencies: Default::default(),
+            personal_recall: None,
+            protected_history: false,
             messages: vec![],
             tools: vec![],
             budget_components: Default::default(),
@@ -2989,6 +3089,8 @@ mod tests {
             run_id: None,
             technical_budget_recovery_start_payload: None,
             context_dependencies: Default::default(),
+            personal_recall: None,
+            protected_history: false,
             messages: vec![],
             tools: vec![],
             budget_components: Default::default(),
@@ -3087,6 +3189,8 @@ mod tests {
             run_id: None,
             technical_budget_recovery_start_payload: None,
             context_dependencies: Default::default(),
+            personal_recall: None,
+            protected_history: false,
             messages: vec![],
             tools: vec![],
             budget_components: Default::default(),
@@ -3156,6 +3260,8 @@ mod tests {
             run_id: None,
             technical_budget_recovery_start_payload: None,
             context_dependencies: Default::default(),
+            personal_recall: None,
+            protected_history: false,
             messages: vec![],
             tools: vec![],
             budget_components: Default::default(),
@@ -3359,6 +3465,8 @@ mod tests {
             run_id: Some("run-max-step".to_string()),
             technical_budget_recovery_start_payload: None,
             context_dependencies: Default::default(),
+            personal_recall: None,
+            protected_history: false,
             messages: Vec::new(),
             tools: Vec::new(),
             budget_components: Default::default(),
@@ -3473,6 +3581,8 @@ mod tests {
             run_id: Some("run-visible-tool".to_string()),
             technical_budget_recovery_start_payload: None,
             context_dependencies: Default::default(),
+            personal_recall: None,
+            protected_history: false,
             messages: vec![
                 ChatMessage {
                     role: "user".to_string(),
@@ -3684,6 +3794,8 @@ mod tests {
             run_id: Some("run-persisted-visible".to_string()),
             technical_budget_recovery_start_payload: None,
             context_dependencies: Default::default(),
+            personal_recall: None,
+            protected_history: false,
             messages: vec![ChatMessage {
                 role: "assistant".to_string(),
                 content: None,
@@ -3863,6 +3975,8 @@ mod tests {
             run_id: Some("run-load-history".to_string()),
             technical_budget_recovery_start_payload: None,
             context_dependencies: Default::default(),
+            personal_recall: None,
+            protected_history: false,
             messages: vec![ChatMessage {
                 role: "assistant".to_string(),
                 content: None,

@@ -38,6 +38,7 @@ pub use profile_briefing::compose_curate_briefing_prompt;
 pub use tools::{is_task_definition_or_delegation_tool_provider_name, merge_den_and_client_tools};
 pub use turn::{
     continue_native_client_turn_event_stream, native_client_run_exists,
+    personal_memory_authority_for_session, personal_output_authority_for_session,
     record_native_client_tool_result, remove_native_client_run,
     run_native_curate_briefing_collect_assistant_text, start_native_client_turn_event_stream,
     start_native_turn_event_stream, start_native_web_chat_turn_event_stream,

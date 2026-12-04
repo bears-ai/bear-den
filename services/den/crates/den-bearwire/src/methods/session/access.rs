@@ -69,6 +69,7 @@ pub(super) async fn require_work_source(
             client_session_id: session_id,
             work_run_id: Some(work_run_id),
             context_dependencies: &Default::default(),
+            personal_recall: None,
         },
     )
     .await?;

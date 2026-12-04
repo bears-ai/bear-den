@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use den_core::tools::context::DenToolInvocationContext;
-use den_core::{DenError, EffectivePolicy, TurnExecutionOrigin};
+use den_core::{ids::AgentLoopSessionKey, DenError, EffectivePolicy, TurnExecutionOrigin};
 
 use crate::turn_ids::{ToolCallId, TurnRunId};
 
@@ -30,6 +30,16 @@ pub struct RuntimeToolInvocation {
 #[async_trait]
 pub trait RuntimeToolInvoker: Send + Sync {
     async fn invoke(&self, invocation: RuntimeToolInvocation) -> Result<Value, DenError>;
+
+    /// Process-local authority locator from the running session, never model/client arguments.
+    /// Existing generic/test invokers retain their behavior without adding a wire field.
+    async fn invoke_for_session(
+        &self,
+        _session_key: AgentLoopSessionKey,
+        invocation: RuntimeToolInvocation,
+    ) -> Result<Value, DenError> {
+        self.invoke(invocation).await
+    }
 }
 
 static TOOL_INVOKER: OnceLock<Arc<dyn RuntimeToolInvoker>> = OnceLock::new();

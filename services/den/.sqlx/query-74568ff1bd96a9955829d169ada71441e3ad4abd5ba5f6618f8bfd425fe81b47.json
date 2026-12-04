@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE conversations SET next_message_sequence = next_message_sequence + 1,\n           updated_at = NOW() WHERE id = $1\n           RETURNING next_message_sequence - 1 AS \"sequence_no!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sequence_no!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "74568ff1bd96a9955829d169ada71441e3ad4abd5ba5f6618f8bfd425fe81b47"
+}

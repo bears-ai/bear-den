@@ -6,6 +6,7 @@
 pub mod agent_loop_control;
 pub mod client_tools;
 pub mod config;
+pub mod context_dependencies;
 pub mod conversation_ids;
 pub mod effective_policy;
 pub mod error;

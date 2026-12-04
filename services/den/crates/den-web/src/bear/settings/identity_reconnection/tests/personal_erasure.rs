@@ -14,7 +14,7 @@ use den_memory::{
 };
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn v6_export_import_preserves_erased_bodies_and_source_ledger_without_destination_cleanup_authority(
+async fn current_bundle_preserves_erased_bodies_and_source_ledger_without_destination_cleanup_authority(
     pool: PgPool,
 ) {
     let fixture = fixture(pool).await;
@@ -101,7 +101,7 @@ async fn v6_export_import_preserves_erased_bodies_and_source_ledger_without_dest
     // destination, not a hand-copied database or a rewritten fixture table.
     drop(source);
     let (manifest, memory) = crate::bear::settings::bundle_io::read_bear_bundle(&bytes).unwrap();
-    assert_eq!(manifest.version, 6);
+    assert_eq!(manifest.version, crate::bear::settings::BEAR_BUNDLE_VERSION);
     let slug = crate::bear::settings::import_creation::create(
         &fixture.state,
         fixture.actor,

@@ -211,15 +211,19 @@ impl OpenAiStreamDiagnostics {
     }
 
     pub fn observe_emitted_events(&mut self, events: &[RuntimeStreamEvent]) {
-        if events.is_empty() {
+        let events = events
+            .iter()
+            .filter(|event| !matches!(event, RuntimeStreamEvent::ContextDependencies { .. }));
+        let event_count = events.clone().count();
+        if event_count == 0 {
             return;
         }
         self.emitted_runtime_event_count = self
             .emitted_runtime_event_count
-            .saturating_add(events.len() as u64);
+            .saturating_add(event_count as u64);
         let telemetry = self.telemetry();
         if tracing::enabled!(target: "den.llm.stream", tracing::Level::TRACE) {
-            let event_kinds = events.iter().map(runtime_event_kind).collect::<Vec<_>>();
+            let event_kinds = events.clone().map(runtime_event_kind).collect::<Vec<_>>();
             tracing::trace!(
                 target: "den.llm.stream",
                 request_id = telemetry.and_then(|t| t.request_id.as_deref()),
@@ -227,7 +231,7 @@ impl OpenAiStreamDiagnostics {
                 session_id = telemetry.and_then(|t| t.session_id.as_deref()),
                 conversation_id = telemetry.and_then(|t| t.conversation_id.as_deref()),
                 emitted_runtime_event_count = self.emitted_runtime_event_count,
-                emitted_this_frame = events.len(),
+                emitted_this_frame = event_count,
                 event_kinds = ?event_kinds,
                 elapsed_ms = self.started_at.elapsed().as_millis(),
                 "LLM stream runtime events emitted"
@@ -240,7 +244,7 @@ impl OpenAiStreamDiagnostics {
                 session_id = telemetry.and_then(|t| t.session_id.as_deref()),
                 conversation_id = telemetry.and_then(|t| t.conversation_id.as_deref()),
                 emitted_runtime_event_count = self.emitted_runtime_event_count,
-                emitted_this_frame = events.len(),
+                emitted_this_frame = event_count,
                 elapsed_ms = self.started_at.elapsed().as_millis(),
                 "LLM stream runtime events emitted"
             );
@@ -277,6 +281,7 @@ fn runtime_event_kind(event: &RuntimeStreamEvent) -> &'static str {
         RuntimeStreamEvent::Semantic(RuntimeSemanticEvent::TurnCancelled { .. }) => {
             "turn_cancelled"
         }
+        RuntimeStreamEvent::ContextDependencies { .. } => "context_dependencies",
         RuntimeStreamEvent::ProviderActivity => "provider_activity",
         RuntimeStreamEvent::UntranslatedProviderEvent { .. } => "untranslated_provider_event",
     }
@@ -669,14 +674,18 @@ impl ResponsesStreamDiagnostics {
     }
 
     pub fn observe_emitted_events(&mut self, events: &[RuntimeStreamEvent]) {
-        if events.is_empty() {
+        let events = events
+            .iter()
+            .filter(|event| !matches!(event, RuntimeStreamEvent::ContextDependencies { .. }));
+        let event_count = events.clone().count();
+        if event_count == 0 {
             return;
         }
         self.emitted_runtime_event_count = self
             .emitted_runtime_event_count
-            .saturating_add(events.len() as u64);
+            .saturating_add(event_count as u64);
         let telemetry = self.telemetry();
-        let event_kinds = events.iter().map(runtime_event_kind).collect::<Vec<_>>();
+        let event_kinds = events.clone().map(runtime_event_kind).collect::<Vec<_>>();
         tracing::debug!(
             target: "den.llm.stream",
             api_style = "responses_stream",
@@ -685,7 +694,7 @@ impl ResponsesStreamDiagnostics {
             session_id = telemetry.and_then(|t| t.session_id.as_deref()),
             conversation_id = telemetry.and_then(|t| t.conversation_id.as_deref()),
             emitted_runtime_event_count = self.emitted_runtime_event_count,
-            emitted_this_frame = events.len(),
+            emitted_this_frame = event_count,
             event_kinds = ?event_kinds,
             zero_runtime_event_frame_count = self.zero_runtime_event_frame_count,
             consecutive_zero_runtime_event_frame_count = self.consecutive_zero_runtime_event_frame_count,

@@ -10,7 +10,7 @@ use den_core::DenError;
 use den_service::conversation::events::{
     canonical_persistence_context, persist_canonical_conversation_record,
     CanonicalConversationRecord, CanonicalToolRequestRecord, CanonicalToolResultRecord,
-    ConversationEventProvenance,
+    ConversationEventProvenance, ConversationOutputProtection,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -23,6 +23,7 @@ pub(crate) struct ToolTranscript<'a> {
     pub external: &'a str,
     pub session: &'a str,
     pub request: &'a str,
+    pub output_protection: ConversationOutputProtection,
 }
 
 impl ToolTranscript<'_> {
@@ -37,7 +38,8 @@ impl ToolTranscript<'_> {
             Some(self.request.to_owned()),
             self.session.to_owned(),
             false,
-        );
+        )
+        .with_output_protection(self.output_protection.clone());
         for message in messages {
             if let Some(calls) = &message.tool_calls {
                 for call in calls {

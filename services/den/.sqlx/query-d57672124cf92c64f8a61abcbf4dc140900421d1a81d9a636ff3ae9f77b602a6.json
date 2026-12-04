@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE artifacts\n              SET title = NULL, summary = NULL, content_type = NULL,\n                  provenance = '{}'::jsonb, metadata = $3,\n                  content_bytes = CASE WHEN storage_kind = 'db_text' THEN 0 ELSE content_bytes END,\n                  content_sha256 = CASE WHEN storage_kind = 'db_text' THEN NULL ELSE content_sha256 END,\n                  updated_at = NOW()\n              WHERE id = $1 AND bear_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d57672124cf92c64f8a61abcbf4dc140900421d1a81d9a636ff3ae9f77b602a6"
+}

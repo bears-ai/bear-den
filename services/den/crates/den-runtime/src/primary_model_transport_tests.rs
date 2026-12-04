@@ -294,6 +294,7 @@ async fn live_unknown_methods_use_responses_and_new_turns_refresh_shared_client_
         max_tokens: None,
         thinking_effort: compatible_effort(style, true, primary.thinking_effort),
         telemetry: None,
+        send_policy: Default::default(),
     };
     assert_eq!(request.to_responses_body()["reasoning"]["effort"], "high");
     assert_eq!(request.model, primary.model_handle);

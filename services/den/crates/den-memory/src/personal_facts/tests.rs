@@ -22,10 +22,13 @@ use crate::{
 
 mod atomicity;
 mod authority;
+mod dependencies;
+mod derived;
 mod erasure;
 mod fixtures;
 mod isolation;
 mod lifecycle;
+mod output_fence;
 mod owner;
 mod publication;
 mod revision;

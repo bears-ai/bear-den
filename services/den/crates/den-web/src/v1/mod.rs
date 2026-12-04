@@ -22,7 +22,7 @@ use crate::{
     errors::CustomError,
     observability::{
         chat_proxy_stream::{deep_chat_sse_body_for_assistant_text, BearChannelSseProxyStream},
-        native_web_chat_stream::NativeWebChatUpstreamStream,
+        native_web_chat_stream::{NativeWebChatUpstreamStream, SharedOutputProtection},
     },
     web::AppState,
     web_chat_runtime::WebChatRuntimeRequest,
@@ -1634,7 +1634,9 @@ async fn chat_send_native_inner(
         ))
     }))
     .chain(resolved_stream);
-    let upstream = NativeWebChatUpstreamStream::new(outgoing_stream, request_id);
+    let output_protection = SharedOutputProtection::new(bear.id, user_id);
+    let upstream = NativeWebChatUpstreamStream::new(outgoing_stream, request_id)
+        .with_output_protection(output_protection.clone());
     let stream = BearChannelSseProxyStream::new(
         upstream,
         request_id,
@@ -1643,7 +1645,8 @@ async fn chat_send_native_inner(
         conv_id,
         state.sqlx_pool().clone(),
     )
-    .with_source_lease(source_lease);
+    .with_source_lease(source_lease)
+    .with_output_protection(output_protection);
     chat_sse_response(stream, request_id).map_err(Into::into)
 }
 
@@ -1707,9 +1710,9 @@ mod model_configuration_tests;
 #[cfg(test)]
 mod native_stream_tests;
 #[cfg(test)]
-mod source_admission_tests;
-#[cfg(test)]
 mod new_bear_chat_journey_tests;
+#[cfg(test)]
+mod source_admission_tests;
 
 #[cfg(test)]
 mod browser_client_session_tests {

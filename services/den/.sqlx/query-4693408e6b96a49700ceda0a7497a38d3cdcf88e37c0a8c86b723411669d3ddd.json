@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO conversation_messages (\n             conversation_id, sequence_no, message_type, role, visibility,\n             content_text, content_json, source_event_id, provider_message_id, created_at\n           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::text::timestamptz, NOW()))\n           RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4693408e6b96a49700ceda0a7497a38d3cdcf88e37c0a8c86b723411669d3ddd"
+}

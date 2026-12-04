@@ -3,11 +3,12 @@ use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 use super::{
-    PersonalFactHead, PersonalFactId, PersonalFactState, PersonalFactVersion, PublicationReceipt,
+    PersonalFactClassification, PersonalFactHead, PersonalFactId, PersonalFactOutputFence,
+    PersonalFactState, PersonalFactVersion, PublicationReceipt,
 };
 use crate::{
     descriptors,
-    personal_candidates::{ensure_current, PersonalCandidateId, PreferredName},
+    personal_candidates::{ensure_current, write_transaction, PersonalCandidateId, PreferredName},
     AuthenticatedUserEntity, BearMemoryStore,
 };
 
@@ -143,6 +144,83 @@ pub async fn current_preferred_name_version(
         .transpose()?;
     tx.commit().await?;
     Ok(version)
+}
+
+/// Classify owner-qualified dependency locators in the retained reference's exact snapshot.
+/// Binding generation, current head ID/state and all classifications share one transaction.
+/// An empty list still validates the reference; no body is selected and no binding is resolved.
+/// Results correspond to the input order. An unknown/foreign locator is never an obsolete grant.
+pub async fn classify_personal_fact_dependencies(
+    store: &BearMemoryStore,
+    binding: &AuthenticatedUserEntity,
+    expected_head: Option<PersonalFactVersion>,
+    fact_ids: &[PersonalFactId],
+) -> Result<Vec<PersonalFactClassification>, DenError> {
+    let mut tx = store.pool().begin().await?;
+    ensure_current(&mut tx, store, binding).await?;
+    let classifications =
+        classify_dependencies(&mut tx, store, binding, expected_head, fact_ids).await?;
+    tx.commit().await?;
+    Ok(classifications)
+}
+
+/// Fence current protected dependencies against SQLite writers until output is committed.
+/// The caller must acquire its Postgres Bear/member lock FIRST, then this fence, append
+/// using that SAME Postgres connection, commit Postgres, and only then call `finish`.
+/// No inference belongs inside this fence. Dropping it rolls back the SQLite transaction.
+/// Empty dependencies still require the exact retained binding generation and head state.
+pub async fn lock_personal_fact_dependencies_for_output(
+    store: &BearMemoryStore,
+    binding: &AuthenticatedUserEntity,
+    expected_head: Option<PersonalFactVersion>,
+    fact_ids: &[PersonalFactId],
+) -> Result<PersonalFactOutputFence, DenError> {
+    let mut tx = write_transaction(store, binding).await?;
+    let classifications =
+        classify_dependencies(&mut tx, store, binding, expected_head, fact_ids).await?;
+    if classifications
+        .iter()
+        .any(|classification| *classification != PersonalFactClassification::CurrentOwned)
+    {
+        return Err(invalid());
+    }
+    Ok(PersonalFactOutputFence::new(tx))
+}
+
+// Both callers validate the binding in this same transaction before entering here.
+async fn classify_dependencies(
+    connection: &mut SqliteConnection,
+    store: &BearMemoryStore,
+    binding: &AuthenticatedUserEntity,
+    expected_head: Option<PersonalFactVersion>,
+    fact_ids: &[PersonalFactId],
+) -> Result<Vec<PersonalFactClassification>, DenError> {
+    let bear_id = store.bear_id().to_string();
+    let head = publication(connection, &bear_id, Some(binding.entity_id()), None, None)
+        .await?
+        .map(|row| row.version())
+        .transpose()?;
+    if head != expected_head {
+        return Err(invalid());
+    }
+    let mut classifications = Vec::with_capacity(fact_ids.len());
+    for fact_id in fact_ids {
+        let memory_id = fact_id.to_string();
+        let row = publication(
+            connection,
+            &bear_id,
+            Some(binding.entity_id()),
+            Some(&memory_id),
+            None,
+        )
+        .await?;
+        classifications.push(match row {
+            Some(row) if row.eligible && !row.retracted => PersonalFactClassification::CurrentOwned,
+            Some(_) => PersonalFactClassification::InactiveOwned,
+            None => PersonalFactClassification::NotOwned,
+        });
+    }
+    Ok(classifications)
 }
 
 pub async fn current_preferred_name(

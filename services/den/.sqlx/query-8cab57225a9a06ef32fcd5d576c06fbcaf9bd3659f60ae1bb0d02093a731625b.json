@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT EXISTS (\n            SELECT 1 FROM personal_memory_candidates c\n            JOIN personal_memory_erasures e\n              ON e.bear_id = c.bear_id AND e.person_entity_id = c.person_entity_id\n                AND c.sequence_no < e.sequence_no\n            WHERE c.bear_id = ? AND c.source_kind = 'conversation'\n              AND c.source_memory_id = ?\n        ) AS \"erased_source!: bool\",\n        EXISTS (\n            SELECT 1 FROM personal_memory_publications p\n            WHERE p.bear_id = ? AND p.memory_id = ?\n        ) AS \"personal_publication!: bool\",\n        (SELECT CASE WHEN json_valid(r.metadata_json)\n            THEN CASE WHEN json_type(r.metadata_json, '$.den_context_dependencies') IS NULL\n                THEN NULL\n                ELSE json_object('den_context_dependencies',\n                    json_extract(r.metadata_json, '$.den_context_dependencies')) END\n            ELSE '{\"den_context_dependencies\":null}' END\n         FROM memory_records r WHERE r.bear_id = ? AND r.memory_id = ?\n        ) AS \"context_dependencies_json?: String\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "erased_source!: bool",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "personal_publication!: bool",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "context_dependencies_json?: String",
+        "ordinal": 2,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "8cab57225a9a06ef32fcd5d576c06fbcaf9bd3659f60ae1bb0d02093a731625b"
+}

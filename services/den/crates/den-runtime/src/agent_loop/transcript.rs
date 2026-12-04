@@ -6,7 +6,7 @@ use den_service::conversation::events::{
     canonical_persistence_context, persist_canonical_conversation_record_with_id,
     spawn_persist_assistant_output, spawn_persist_model_tool_request,
     spawn_persist_model_tool_result, CanonicalToolRequestRecord, CanonicalToolResultRecord,
-    ConversationEventProvenance,
+    ConversationEventProvenance, ConversationOutputProtection,
 };
 
 use crate::llm::{ChatMessage, ChatToolCall};
@@ -33,6 +33,7 @@ pub async fn persist_native_assistant_output_with_id(
     client_session_id: String,
     request_id: Option<String>,
     assistant_text: String,
+    output_protection: ConversationOutputProtection,
 ) -> Result<Option<Uuid>, den_core::DenError> {
     if assistant_text.trim().is_empty() {
         return Ok(None);
@@ -47,7 +48,8 @@ pub async fn persist_native_assistant_output_with_id(
         request_id.clone(),
         client_session_id,
         false,
-    );
+    )
+    .with_output_protection(output_protection.clone());
     persist_canonical_conversation_record_with_id(
         &context,
         &den_service::conversation::events::CanonicalConversationRecord::assistant_output(
@@ -71,6 +73,7 @@ pub fn spawn_persist_native_agent_step(
     tool_calls: &[ChatToolCall],
     preauthorized_call_id: Option<&str>,
     source_lease: Option<std::sync::Arc<den_service::tool_turns::ConversationTurnLease>>,
+    output_protection: ConversationOutputProtection,
 ) {
     if assistant_text.trim().is_empty() && tool_calls.is_empty() {
         return;
@@ -86,6 +89,7 @@ pub fn spawn_persist_native_agent_step(
         client_session_id,
         false,
     )
+    .with_output_protection(output_protection)
     .with_turn_lease(source_lease);
     if !assistant_text.trim().is_empty() {
         spawn_persist_assistant_output(
@@ -119,6 +123,35 @@ pub fn spawn_persist_native_agent_step(
     }
 }
 
+pub(crate) fn spawn_persist_native_tool_result(
+    context: den_service::conversation::events::ConversationPersistenceContext,
+    message: &ChatMessage,
+) {
+    let Some(tool_call_id) = message.tool_call_id.clone() else {
+        return;
+    };
+    let provenance =
+        ConversationEventProvenance::client_session(context.persistence_scope_id.clone());
+    let request_id = context.request_id.clone();
+    spawn_persist_model_tool_result(
+        context,
+        CanonicalToolResultRecord::new(
+            message.name.clone(),
+            tool_call_id,
+            None,
+            tool_result_persistence_status(message.content.as_deref()),
+            message
+                .content
+                .clone()
+                .filter(|_| !is_incomplete_tool_result(message.content.as_deref())),
+            Value::Null,
+            serde_json::json!({"component":"den.agent_loop","phase":"server_side_tool_result"}),
+            request_id,
+        ),
+        &provenance,
+    );
+}
+
 /// Persist a completed browser web chat turn after deferred step writes.
 pub fn spawn_persist_web_chat_turn(
     pool: PgPool,
@@ -129,6 +162,7 @@ pub fn spawn_persist_web_chat_turn(
     request_id: String,
     messages: &[ChatMessage],
     from_index: usize,
+    output_protection: ConversationOutputProtection,
 ) {
     if from_index >= messages.len() {
         return;
@@ -143,7 +177,8 @@ pub fn spawn_persist_web_chat_turn(
         Some(request_id.clone()),
         session_id,
         false,
-    );
+    )
+    .with_output_protection(output_protection);
     for message in messages.iter().skip(from_index) {
         match message.role.as_str() {
             "assistant" => {
@@ -247,6 +282,7 @@ pub fn spawn_persist_web_chat_interrupted_turn(
     messages: &[ChatMessage],
     from_index: usize,
     reason: &str,
+    output_protection: ConversationOutputProtection,
 ) {
     if from_index >= messages.len() {
         return;
@@ -261,7 +297,8 @@ pub fn spawn_persist_web_chat_interrupted_turn(
         Some(request_id.clone()),
         session_id,
         false,
-    );
+    )
+    .with_output_protection(output_protection.clone());
     spawn_persist_web_chat_turn(
         pool,
         bear_id,
@@ -271,6 +308,7 @@ pub fn spawn_persist_web_chat_interrupted_turn(
         request_id.clone(),
         messages,
         from_index,
+        output_protection,
     );
     let pending = pending_tool_calls(&messages[from_index..]);
     spawn_persist_incomplete_tool_results(
@@ -293,6 +331,7 @@ pub fn spawn_persist_abandoned_native_tool_results(
     tool_calls: &[ChatToolCall],
     reason: &str,
     source_lease: Option<std::sync::Arc<den_service::tool_turns::ConversationTurnLease>>,
+    output_protection: ConversationOutputProtection,
 ) {
     if tool_calls.is_empty() {
         return;
@@ -308,6 +347,7 @@ pub fn spawn_persist_abandoned_native_tool_results(
         client_session_id,
         false,
     )
+    .with_output_protection(output_protection)
     .with_turn_lease(source_lease);
     for call in tool_calls {
         spawn_persist_model_tool_result(
@@ -343,6 +383,7 @@ pub fn spawn_persist_incomplete_acp_tool_results(
     request_id: Option<String>,
     tool_calls: &[ChatToolCall],
     reason: &str,
+    output_protection: ConversationOutputProtection,
 ) {
     if tool_calls.is_empty() {
         return;
@@ -357,7 +398,8 @@ pub fn spawn_persist_incomplete_acp_tool_results(
         request_id.clone(),
         client_session_id,
         false,
-    );
+    )
+    .with_output_protection(output_protection);
     spawn_persist_incomplete_tool_results(
         context,
         &provenance,

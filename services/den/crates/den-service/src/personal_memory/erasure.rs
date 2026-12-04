@@ -1,7 +1,13 @@
 //! Cleanup shares the caller's authority transaction, without borrowing another pool connection.
 //! Commit PostgreSQL before acknowledging the SQLite ledger; failures remain retryable.
 
-use den_core::DenError;
+use den_core::{ids::BearId, DenError};
+
+mod artifacts;
+mod turns;
+
+#[cfg(test)]
+use super::tests::support as test_support;
 use den_memory::{
     personal_erasure::{self, PersonalErasureReceipt},
     AuthenticatedUserEntity, BearMemoryStore,
@@ -15,6 +21,12 @@ use crate::conversation::{
     dependencies::ContextDependencies,
     message_types::{ConversationMessageType, ConversationMessageVisibility},
 };
+
+struct ErasureScope<'a> {
+    bear_id: BearId,
+    fact_ids: &'a [String],
+    tombstone: &'a Value,
+}
 
 pub(super) async fn prepare_pending(
     locked: &mut authority::LockedMember,
@@ -109,6 +121,19 @@ pub(super) async fn clean_receipt(
                 )",
             bear_id, bear_text, &ids,
         ).execute(&mut *connection).await?;
+        let scope = ErasureScope {
+            bear_id: binding.bear_id(),
+            fact_ids: &ids,
+            tombstone: &redacted,
+        };
+        turns::clean_on(connection, &scope).await?;
+        let counts = artifacts::clean_on(connection, &scope).await?;
+        tracing::debug!(
+            artifact_records = counts.artifact_records,
+            json_payloads = counts.json_payloads,
+            links = counts.links,
+            "prepared derived-artifact erasure cleanup",
+        );
     }
     // Only the caller can commit this transaction. Until then no cleanup receipt is
     // acknowledged, so rollback/crash cannot falsely report that bodies were removed.

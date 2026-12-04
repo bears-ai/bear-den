@@ -32,6 +32,17 @@ Trestle expects a **working PostgreSQL service** you operate separately. The app
 
 **Health checks:** web and API expose `GET /healthcheck` (liveness) and `GET /health/ready` (readiness; **503** if the database is unreachable). Details per service are in [infrastructure-and-ops.md](infrastructure-and-ops.md).
 
+## Preferred-name recall (default-off; rollout pending)
+
+**Build/regression-validated 2026-11-13; not deployed:** `PERSONAL_MEMORY_RECALL_ENABLED` defaults **false** in Den config. When explicitly enabled, the native human conversation path can project the authenticated owner's current separately approved preferred name across conversations and hats with the same Bear. Work, Curate and Observation are excluded. This flag is independent of per-person capture consent; enabling capture, approving in **Memory → About you**, importing a bundle or reconnecting an identity does not enable runtime recall. No personal-memory candidate/approval model tool is introduced, and existing descriptor-owned tool names/availability stay stable.
+
+Keep the flag false pending the plan's deployed browser/provider, Alice/Bob/cross-Bear/cross-hat correction/removal and actual two-host acceptance. The code includes send/resend, replay and output/persistence/effect checks and dependency-marked derived-note protection; passing regressions are not a release or deployed acceptance claim. See the [maintained memory topic](../topics/bear-memory-hats.md#preferred-name-recall-integration-default-off) and [active plan](../roadmap/USER_ASSOCIATED_BEAR_MEMORY_PLAN.md#preferred-name-recall-integration-checkpoint-default-off).
+
+Names are ordinary non-secret context processed through configured inference. No special zero-retention agreement, blanket cache/log prohibition or secrets-vault policy is a v1 prerequisite; tracked Den-controlled deletion/replay obligations still apply, and previously sent provider input or independently held backups cannot be recalled. Do not change gateway caching/logging or secrets configuration solely for this feature.
+
+New private backups use **`.bear` v7** because v6 handles erasure but lacks the protected derived-note generic-read guard. Upgrade the destination to a v7-capable reader before moving new bundles. Imports retain v1–v6 compatibility; never lower a new bundle's version or strip dependency/protection/audit state to bypass the boundary. See [bundle compatibility](bear-package.md#current-browser-bundle-version-7-branch-implementation). No environment or Compose file is changed by this integration; operators must verify their approved deployment wiring before any later opt-in.
+
+
 ## Cabinet-only composition (next release)
 
 **Branch implementation, rollout pending:** `den cabinet-serve` (container command `cabinet-serve`) uses the existing Den image/binary but composes only Cabinet UI/assets/login, health and the initial read-only `/mcp` edge. It does not start Bear turns, BearWire, chat, Work/reflection/sandbox workers, native memory stores or Bifrost catalog refresh. Do not mount Bear SQLite or sandbox volumes in its dedicated container. See the [Cabinet guide](cabinet.md#distinct-cabinet-surface--implementation-not-deployed) and [Phase 5](../roadmap/CABINET_IMPLEMENTATION_PLAN.md#phase-5--distinct-cabinet-surface-and-external-mcp).

@@ -242,6 +242,10 @@ fn content_headings_and_error_recovery_have_clean_markup() {
         assert!(page.contains(heading), "missing complete heading {heading}");
     }
     assert!(page.contains("Capture is <strong>on</strong>"));
+    assert!(page.contains("When preferred-name recall is enabled by this Den's operator"));
+    assert!(page.contains("Recall starts off by default"));
+    assert!(page.contains("Capture consent and recall are separate controls"));
+    assert!(!page.contains("does not yet make your name available"));
     assert!(!page.contains("resume review before approval"));
     let error = render(
         "bear/memory/about_you.html",

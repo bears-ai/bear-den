@@ -1,16 +1,42 @@
 use std::fmt;
 
-use uuid::Uuid;
+pub use den_core::ids::PersonalFactId;
+use den_core::DenError;
+use sqlx::{Sqlite, Transaction};
 
 use crate::personal_candidates::{PersonalCandidateId, PreferredName};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PersonalFactId(pub Uuid);
+/// Opaque SQLite writer fence for a short protected-output commit, never provider inference.
+/// Holds no bodies or public connection. SQLx rolls the transaction back on drop/cancellation.
+#[must_use = "hold the fence through the Postgres output commit, then call finish"]
+pub struct PersonalFactOutputFence {
+    transaction: Transaction<'static, Sqlite>,
+}
 
-impl fmt::Display for PersonalFactId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
+impl PersonalFactOutputFence {
+    pub(super) fn new(transaction: Transaction<'static, Sqlite>) -> Self {
+        Self { transaction }
     }
+
+    /// Release the writer fence after the caller's Postgres output transaction commits.
+    pub async fn finish(self) -> Result<(), DenError> {
+        self.transaction.commit().await?;
+        Ok(())
+    }
+}
+
+impl fmt::Debug for PersonalFactOutputFence {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PersonalFactOutputFence([redacted])")
+    }
+}
+
+/// Owner-bound, body-free dependency classification, not a reuse grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersonalFactClassification {
+    CurrentOwned,
+    InactiveOwned,
+    NotOwned,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE turn_obligation_results result\n          SET payload_json = $4\n          FROM turn_runs r\n          WHERE result.run_id = r.run_id AND r.bear_id = $1\n            AND EXISTS (\n                SELECT 1 FROM jsonb_array_elements(\n                    CASE WHEN jsonb_typeof(result.payload_json->'den_context_dependencies'->'personal_facts') = 'array'\n                         THEN result.payload_json->'den_context_dependencies'->'personal_facts'\n                         ELSE '[]'::jsonb END\n                ) d WHERE d->>'bear_id' = $2 AND d->>'fact_id' = ANY($3)\n            )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "TextArray",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f2a82f6663fc0569fa7c1722dca7671314cc119b8b98c5540d3f8e56a535c249"
+}

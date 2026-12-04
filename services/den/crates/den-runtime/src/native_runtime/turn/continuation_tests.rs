@@ -98,6 +98,7 @@ async fn approved_tool_continuation_requires_the_same_owned_live_conversation(po
         client_session_id: &client_id,
         work_run_id: None,
         context_dependencies: &context_dependencies,
+        personal_recall: None,
     };
     let expected =
         binding(NativeTurnSource::Conversation(conversation.id).binding_id(BearId::new(bear)));
@@ -196,6 +197,7 @@ async fn work_continuation_needs_exact_live_run_and_internal_continuations_are_d
         client_session_id: "unbound-work-session",
         work_run_id: Some(work_id),
         context_dependencies: &context_dependencies,
+        personal_recall: None,
     };
     assert!(require_continuation_binding(
         &pool,
@@ -223,6 +225,7 @@ async fn work_continuation_needs_exact_live_run_and_internal_continuations_are_d
         client_session_id: "unused",
         work_run_id: None,
         context_dependencies: &context_dependencies,
+        personal_recall: None,
     };
     let guessed = binding(format!("den-native:{bear}:pair"));
     assert!(require_continuation_binding(&pool, internal, &guessed)

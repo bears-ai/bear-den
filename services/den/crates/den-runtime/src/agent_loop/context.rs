@@ -1,9 +1,14 @@
+#[path = "personal_recall/history.rs"]
+mod personal_history;
+pub(crate) use personal_history::load_human_transcript;
+
 use den_core::DenError;
 use den_service::conversation::{
     dependencies::require_unrestricted_metadata,
     message_types::{ConversationMessageType, ConversationMessageVisibility},
     persistence::{PersistedToolRequestPayload, PersistedToolResultPayload},
 };
+
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -405,12 +410,12 @@ fn backfill_incomplete_tool_results(
     }
 }
 
-pub async fn load_transcript_grouping_rows(
+async fn load_raw_transcript_history(
     pool: &PgPool,
     bear_id: Uuid,
     conversation_id: &str,
-) -> Result<Vec<TranscriptGroupingRow>, DenError> {
-    let history_rows = sqlx::query!(
+) -> Result<Vec<TranscriptHistoryRow>, DenError> {
+    sqlx::query!(
         r#"
         SELECT id::text AS "message_id!", sequence_no, message_type, content_text, content_json, tool_call_id, visibility
         FROM conversation_messages
@@ -438,8 +443,17 @@ pub async fn load_transcript_grouping_rows(
             tool_call_id: row.tool_call_id,
         })
     })
-    .collect::<Result<Vec<_>, DenError>>()?;
-    transcript_grouping_rows_from_history(history_rows)
+    .collect::<Result<Vec<_>, DenError>>()
+}
+
+pub async fn load_transcript_grouping_rows(
+    pool: &PgPool,
+    bear_id: Uuid,
+    conversation_id: &str,
+) -> Result<Vec<TranscriptGroupingRow>, DenError> {
+    transcript_grouping_rows_from_history(
+        load_raw_transcript_history(pool, bear_id, conversation_id).await?,
+    )
 }
 
 pub async fn load_transcript_messages(

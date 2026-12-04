@@ -1,3 +1,4 @@
+use den_service::conversation::events::ConversationOutputProtection;
 use std::{collections::BTreeMap, fmt, path::Path, time::Instant};
 
 use axum::http::HeaderMap;
@@ -62,8 +63,27 @@ use crate::methods::{
     parse_params, DEFAULT_CLIENT,
 };
 
+#[path = "run_terminal.rs"]
+mod terminal;
+
 #[path = "run_source_preflight.rs"]
 pub(super) mod source_preflight;
+
+pub(crate) fn native_run_output_protection(
+    conversation_id: &str,
+    session_id: &str,
+    run_id: &str,
+    bear_id: Uuid,
+    user_id: i32,
+) -> ConversationOutputProtection {
+    let key = den_core::ids::AgentLoopSessionKey::new(
+        den_runtime::agent_loop::agent_loop_session_key(conversation_id, session_id, run_id),
+    );
+    ConversationOutputProtection::new(
+        Default::default(),
+        den_runtime::native_runtime::personal_output_authority_for_session(&key, bear_id, user_id),
+    )
+}
 
 // The session handler shares this read-only guard before making session.open writes.
 pub(super) async fn require_expected_work_source(
@@ -236,7 +256,32 @@ async fn persist_visible_runtime_marker(
     user_id: i32,
     marker_kind: &str,
     marker_text: String,
+    metadata: serde_json::Value,
+) {
+    persist_visible_runtime_marker_with_output_protection(
+        pool,
+        session_id,
+        run_id,
+        bear_id,
+        user_id,
+        marker_kind,
+        marker_text,
+        metadata,
+        &ConversationOutputProtection::default(),
+    )
+    .await;
+}
+
+async fn persist_visible_runtime_marker_with_output_protection(
+    pool: &sqlx::PgPool,
+    session_id: &str,
+    run_id: &str,
+    bear_id: uuid::Uuid,
+    user_id: i32,
+    marker_kind: &str,
+    marker_text: String,
     mut metadata: serde_json::Value,
+    protection: &ConversationOutputProtection,
 ) {
     let Ok(Some(session)) =
         client_sessions::find_for_user_bear_session_id(pool, user_id, bear_id, session_id).await
@@ -264,7 +309,8 @@ async fn persist_visible_runtime_marker(
             Some(run_id.to_string()),
             provenance.scope_id,
             false,
-        ),
+        )
+        .with_output_protection(protection.clone()),
         &CanonicalConversationRecord::visible_assistant_message(marker_text, metadata, None),
     )
     .await;
@@ -770,6 +816,7 @@ pub(crate) fn runtime_event_kind(event: &den_protocol::RuntimeStreamEvent) -> &'
             "turn_cancelled"
         }
         RuntimeStreamEvent::Semantic(RuntimeSemanticEvent::Error { .. }) => "error",
+        RuntimeStreamEvent::ContextDependencies { .. } => "context_dependencies",
         RuntimeStreamEvent::ProviderActivity => "provider_activity",
         RuntimeStreamEvent::UntranslatedProviderEvent { .. } => "untranslated_provider_event",
     }
@@ -906,29 +953,32 @@ async fn persist_tool_call_requested_transactionally(
     approval_required: bool,
     approval_reason: &Option<String>,
     event_run_id: &Option<String>,
+    protection: &ConversationOutputProtection,
 ) -> Result<(), den_core::DenError> {
     let pool = &state.sqlx_pool;
-    let persisted = den_runtime::turn_waits::persist_bearwire_tool_call_wait_transactionally(
-        pool,
-        den_runtime::turn_waits::PersistToolCallWaitInput {
-            process_epoch_id: state.process_epoch_id,
-            session_id,
-            run_id,
-            bear_id,
-            user_id,
-            request_id,
-            tool_call_id,
-            tool_name,
-            title: title.as_deref(),
-            kind: kind.as_deref(),
-            arguments,
-            approval_request_id: approval_request_id.as_deref(),
-            approval_required,
-            approval_reason: approval_reason.as_deref(),
-            event_run_id: event_run_id.as_deref(),
-        },
-    )
-    .await?;
+    let persisted =
+        den_runtime::turn_waits::persist_bearwire_tool_call_wait_with_output_protection(
+            pool,
+            den_runtime::turn_waits::PersistToolCallWaitInput {
+                process_epoch_id: state.process_epoch_id,
+                session_id,
+                run_id,
+                bear_id,
+                user_id,
+                request_id,
+                tool_call_id,
+                tool_name,
+                title: title.as_deref(),
+                kind: kind.as_deref(),
+                arguments,
+                approval_request_id: approval_request_id.as_deref(),
+                approval_required,
+                approval_reason: approval_reason.as_deref(),
+                event_run_id: event_run_id.as_deref(),
+            },
+            protection,
+        )
+        .await?;
 
     if let (Some(started_at), Some(obligation)) = (started_at, persisted.obligation.as_ref()) {
         let (kind, text) = if persisted.effective_approval_required {
@@ -954,7 +1004,7 @@ async fn persist_tool_call_requested_transactionally(
             json!({
                 "tool_call_id": tool_call_id,
                 "tool_name": tool_name,
-                "arguments": arguments,
+                "arguments": if protection.is_protected() { Value::Null } else { arguments.clone() },
                 "approval_required": persisted.effective_approval_required,
                 "approval_request_id": approval_request_id,
                 "request_id": request_id,
@@ -968,6 +1018,7 @@ async fn persist_tool_call_requested_transactionally(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn persist_runtime_event_as_bearwire(
     state: &DenState,
     pool: &sqlx::PgPool,
@@ -979,6 +1030,43 @@ pub(crate) async fn persist_runtime_event_as_bearwire(
     request_id: Uuid,
     started_at: Option<Instant>,
 ) {
+    persist_runtime_event_as_bearwire_with_output_protection(
+        state,
+        pool,
+        session_id,
+        run_id,
+        bear_id,
+        user_id,
+        runtime_event,
+        request_id,
+        started_at,
+        &ConversationOutputProtection::default(),
+    )
+    .await;
+}
+
+pub(crate) async fn persist_runtime_event_as_bearwire_with_output_protection(
+    state: &DenState,
+    pool: &sqlx::PgPool,
+    session_id: &str,
+    run_id: &str,
+    bear_id: uuid::Uuid,
+    user_id: i32,
+    runtime_event: den_protocol::RuntimeStreamEvent,
+    request_id: Uuid,
+    started_at: Option<Instant>,
+    protection: &ConversationOutputProtection,
+) {
+    if matches!(
+        runtime_event,
+        den_protocol::RuntimeStreamEvent::ContextDependencies { .. }
+    ) {
+        return;
+    }
+    if protection.authority_for_write().is_err() {
+        tracing::warn!("Runtime output persistence is not authorized");
+        return;
+    }
     if run_is_terminal(pool, run_id).await {
         tracing::debug!(
             session_id = %session_id,
@@ -1021,6 +1109,7 @@ pub(crate) async fn persist_runtime_event_as_bearwire(
             *approval_required,
             approval_reason,
             event_run_id,
+            protection,
         )
         .await
         {
@@ -1034,6 +1123,12 @@ pub(crate) async fn persist_runtime_event_as_bearwire(
                     run_id = %run_id,
                     tool_call_id = %tool_call_id,
                     "ignored late tool wait for terminal or missing run"
+                );
+                return;
+            }
+            Err(_) if protection.is_protected() => {
+                tracing::warn!(
+                    "Protected tool wait could not be persisted; refusing unguarded fallback"
                 );
                 return;
             }
@@ -1085,10 +1180,11 @@ pub(crate) async fn persist_runtime_event_as_bearwire(
         &runtime_event,
         request_id,
         started_at,
+        protection,
     )
     .await;
     if let Some(marker) = history_marker {
-        persist_visible_runtime_marker(
+        persist_visible_runtime_marker_with_output_protection(
             pool,
             session_id,
             run_id,
@@ -1097,6 +1193,7 @@ pub(crate) async fn persist_runtime_event_as_bearwire(
             &marker.kind,
             marker.text,
             marker.metadata,
+            protection,
         )
         .await;
     }
@@ -1149,12 +1246,13 @@ pub(crate) async fn persist_runtime_event_as_bearwire(
         if event.run_id.is_none() {
             event.run_id = Some(run_id.to_string());
         }
-        if let Err(err) = bearwire_events::append_bearwire_event(
+        if let Err(err) = bearwire_events::append_bearwire_event_with_output_protection(
             pool,
             session_id,
             Some(bear_id),
             Some(user_id),
             event,
+            protection,
         )
         .await
         {
@@ -1223,6 +1321,31 @@ pub(crate) async fn fail_run_lifecycle(
     failure: impl Into<RuntimeFailureInput>,
     context: Option<serde_json::Value>,
 ) {
+    fail_run_lifecycle_with_output_protection(
+        pool,
+        session_id,
+        run_id,
+        bear_id,
+        user_id,
+        reason,
+        failure,
+        context,
+        &ConversationOutputProtection::default(),
+    )
+    .await;
+}
+
+pub(crate) async fn fail_run_lifecycle_with_output_protection(
+    pool: &sqlx::PgPool,
+    session_id: &str,
+    run_id: &str,
+    bear_id: uuid::Uuid,
+    user_id: i32,
+    reason: RunFailureReason,
+    failure: impl Into<RuntimeFailureInput>,
+    context: Option<serde_json::Value>,
+    protection: &ConversationOutputProtection,
+) {
     let bear_name = bear_display_name(pool, bear_id).await;
     let inputs = run_failure_persistence_inputs(
         session_id,
@@ -1234,11 +1357,26 @@ pub(crate) async fn fail_run_lifecycle(
         context,
     );
     let projection = inputs.projection;
-    let user_message = projection.user_message.as_deref();
+    let user_message = if protection.is_protected() {
+        None
+    } else {
+        projection.user_message.as_deref()
+    };
     let context = projection.diagnostic_context.clone();
-    let diagnostic_context = context
-        .as_ref()
-        .map(|context| log_sample(context.to_string()));
+    let diagnostic_context = if protection.is_protected() {
+        None
+    } else {
+        context
+            .as_ref()
+            .map(|context| log_sample(context.to_string()))
+    };
+    let mut exception = inputs.exception;
+    if protection.is_protected() {
+        // This diagnostic writer has no output fence. The real failure body is
+        // retained by the guarded terminal and canonical conversation writers.
+        exception.message = "Protected run failure; details are in canonical history.".into();
+        exception.details = json!({"reason":reason.as_str()});
+    }
     tracing::warn!(
         session_id,
         run_id,
@@ -1246,25 +1384,18 @@ pub(crate) async fn fail_run_lifecycle(
         user_id,
         reason = %reason,
         user_message = user_message,
-        error_message = %log_sample(&inputs.exception.message),
+        error_message = %log_sample(&exception.message),
         diagnostic_context = diagnostic_context.as_deref(),
         "BearWire run failed"
     );
-    if let Err(error) = runtime_exception_events::record(pool, inputs.exception).await {
+    if let Err(error) = runtime_exception_events::record(pool, exception).await {
         tracing::warn!(session_id, run_id, error = %error, "failed to persist runtime exception event");
     }
-    let finished = turn_runs::fail_run(
-        pool,
-        session_id,
-        run_id,
-        bear_id,
-        user_id,
-        reason.as_str(),
-        inputs.terminal,
-    )
-    .await
-    .unwrap_or_else(|err| {
-        tracing::error!(session_id, run_id, reason = %reason, error = %err, "failed to atomically persist BearWire run failure");
+    let finished = terminal::persist(
+        pool, session_id, run_id, bear_id, user_id, turn_runs::TurnRunState::Failed,
+        reason.as_str(), inputs.terminal, protection,
+    ).await.unwrap_or_else(|_| {
+        tracing::error!(session_id, run_id, reason = %reason, "Failed to atomically persist BearWire run failure");
         None
     });
     let Some(finished) = finished else {
@@ -1280,14 +1411,16 @@ pub(crate) async fn fail_run_lifecycle(
         event_sequence = finished.event_sequence,
         "BearWire run reached failed terminal state"
     );
-    record_work_run_outcome_if_bound(
-        pool,
-        session_id,
-        run_id,
-        "failed",
-        Some(inputs.work_outcome),
-    )
-    .await;
+    if !protection.is_protected() {
+        record_work_run_outcome_if_bound(
+            pool,
+            session_id,
+            run_id,
+            "failed",
+            Some(inputs.work_outcome),
+        )
+        .await;
+    }
     if let Ok(Some(session)) =
         client_sessions::find_for_user_bear_session_id(pool, user_id, bear_id, session_id).await
     {
@@ -1312,7 +1445,8 @@ pub(crate) async fn fail_run_lifecycle(
                 Some(run_id.to_string()),
                 provenance.scope_id,
                 false,
-            ),
+            )
+            .with_output_protection(protection.clone()),
             &CanonicalConversationRecord::model_visible_hidden_assistant_message(
                 projection.model_summary.clone(),
                 content_json,
@@ -1321,7 +1455,7 @@ pub(crate) async fn fail_run_lifecycle(
         )
         .await;
         if let Some(marker) = projection.history_marker.clone() {
-            persist_visible_runtime_marker(
+            persist_visible_runtime_marker_with_output_protection(
                 pool,
                 session_id,
                 run_id,
@@ -1334,6 +1468,7 @@ pub(crate) async fn fail_run_lifecycle(
                     "kind": marker_kind,
                     "retryable": marker_retryable,
                 }),
+                protection,
             )
             .await;
         }
@@ -1352,6 +1487,23 @@ pub(crate) async fn persist_run_failed(
 ) {
     fail_run_lifecycle(
         pool, session_id, run_id, bear_id, user_id, reason, failure, context,
+    )
+    .await;
+}
+
+pub(crate) async fn persist_run_failed_with_output_protection(
+    pool: &sqlx::PgPool,
+    session_id: &str,
+    run_id: &str,
+    bear_id: uuid::Uuid,
+    user_id: i32,
+    reason: RunFailureReason,
+    failure: impl Into<RuntimeFailureInput>,
+    context: Option<serde_json::Value>,
+    protection: &ConversationOutputProtection,
+) {
+    fail_run_lifecycle_with_output_protection(
+        pool, session_id, run_id, bear_id, user_id, reason, failure, context, protection,
     )
     .await;
 }
@@ -1437,6 +1589,8 @@ pub(crate) async fn settle_active_run_for_session(
         } else {
             FocusedExecutionTransitionReason::RunCancelled
         };
+        // Human cancellation/supersession contains only server-owned control fields,
+        // never model text, and must still settle after personal context is revoked.
         if let Some(finished) = turn_runs::cancel_run_with_transition_reason(
             &state.sqlx_pool,
             session_id,
@@ -1614,13 +1768,14 @@ pub(crate) async fn report_focused_slice_outcome(
     }
 }
 
-pub(crate) async fn finish_runtime_terminal_event(
+async fn finish_runtime_terminal_event_with_output_protection(
     state: &DenState,
     session_id: &str,
     run_id: &str,
     bear_id: uuid::Uuid,
     user_id: i32,
     event: &den_protocol::RuntimeStreamEvent,
+    protection: &ConversationOutputProtection,
 ) {
     use den_protocol::{RuntimeSemanticEvent, RuntimeStreamEvent};
     let (terminal_state, reason, outcome, detail) = match event {
@@ -1695,59 +1850,39 @@ pub(crate) async fn finish_runtime_terminal_event(
             "unexpected Docket decision for terminal focused outcome"
         );
     }
-    let finish = match terminal_state {
-        turn_runs::TurnRunState::Completed => {
-            turn_runs::complete_run(
-                &state.sqlx_pool,
-                session_id,
-                run_id,
-                bear_id,
-                user_id,
-                Some(&reason),
-                terminal_event.data,
-            )
-            .await
-        }
-        turn_runs::TurnRunState::Failed => {
-            turn_runs::fail_run(
-                &state.sqlx_pool,
-                session_id,
-                run_id,
-                bear_id,
-                user_id,
-                &reason,
-                terminal_event.data,
-            )
-            .await
-        }
-        turn_runs::TurnRunState::Cancelled => {
-            turn_runs::cancel_run(
-                &state.sqlx_pool,
-                session_id,
-                run_id,
-                bear_id,
-                user_id,
-                &reason,
-                terminal_event.data,
-            )
-            .await
-        }
-        turn_runs::TurnRunState::Accepted
-        | turn_runs::TurnRunState::Running
-        | turn_runs::TurnRunState::WaitingForClient
-        | turn_runs::TurnRunState::Continuing => {
-            unreachable!("runtime terminal event mapped to nonterminal state")
-        }
-    };
+    let finish = terminal::persist(
+        &state.sqlx_pool,
+        session_id,
+        run_id,
+        bear_id,
+        user_id,
+        terminal_state,
+        &reason,
+        terminal_event.data,
+        protection,
+    )
+    .await;
     match finish {
         Ok(Some(_)) => {
             den_runtime::native_runtime::remove_native_client_run(session_id, run_id);
-            record_work_run_outcome_if_bound(&state.sqlx_pool, session_id, run_id, outcome, detail)
+            if !protection.is_protected() {
+                record_work_run_outcome_if_bound(
+                    &state.sqlx_pool,
+                    session_id,
+                    run_id,
+                    outcome,
+                    detail,
+                )
                 .await;
+            }
         }
         Ok(None) => {}
         Err(err) => {
-            tracing::error!(session_id, run_id, error = %err, "failed to atomically persist terminal runtime event");
+            if protection.is_protected() {
+                tracing::error!(session_id, run_id, "Protected terminal persistence failed");
+            } else {
+                tracing::error!(session_id, run_id, error = %err, "failed to atomically persist terminal runtime event");
+            }
         }
     }
 }
@@ -1761,11 +1896,19 @@ async fn update_run_state_for_runtime_event(
     event: &den_protocol::RuntimeStreamEvent,
     request_id: Uuid,
     started_at: Option<Instant>,
+    protection: &ConversationOutputProtection,
 ) -> Option<turn_obligations::TurnObligationRow> {
     use den_protocol::{RuntimeSemanticEvent, RuntimeStreamEvent};
     let pool = &state.sqlx_pool;
     if runtime_event_is_terminal(event) {
-        finish_runtime_terminal_event(state, session_id, run_id, bear_id, user_id, event).await;
+        finish_runtime_terminal_event_with_output_protection(
+            state, session_id, run_id, bear_id, user_id, event, protection,
+        )
+        .await;
+        return None;
+    }
+    // Protected tools use the fenced transactional path; never create a second unguarded obligation.
+    if protection.is_protected() {
         return None;
     }
     match event {
@@ -2914,6 +3057,14 @@ async fn run_start_with_recovery_source(
                 let mut terminal_or_wait_seen = false;
                 let mut docket_continuation_requested = false;
                 let mut cancellation_seen = false;
+                let mut output_protection = native_run_output_protection(
+                    &conversation_for_task,
+                    &session_for_task,
+                    &run_id_for_task,
+                    bear_id,
+                    user_id,
+                );
+                let mut output_session_key = None;
                 let mut runtime_event_count = 0usize;
                 let mut assistant_content_seen = false;
                 let mut terminal_event_seen = false;
@@ -2953,7 +3104,7 @@ async fn run_start_with_recovery_source(
                             let item = match timed {
                                 Ok(item) => item,
                                 Err(_) => {
-                                    persist_run_failed(
+                                    persist_run_failed_with_output_protection(
                                         &pool,
                                         &session_for_task,
                                         &run_id_for_task,
@@ -2971,6 +3122,7 @@ async fn run_start_with_recovery_source(
                                             "first_event_seen": first_event_seen,
                                             "watchdog_timeout_ms": watchdog_timeout.as_millis(),
                                         })),
+                                     &output_protection,
                                     )
                                     .await;
                                     break;
@@ -2980,6 +3132,15 @@ async fn run_start_with_recovery_source(
                                 break;
                             };
                             match item {
+                                Ok(den_protocol::RuntimeStreamEvent::ContextDependencies { session_key, dependencies }) => {
+                                    if output_session_key.as_ref().is_some_and(|key| key != &session_key) {
+                                        output_protection.invalidate();
+                                        break;
+                                    }
+                                    let authority = den_runtime::native_runtime::personal_output_authority_for_session(&session_key, bear_id, user_id);
+                                    output_session_key = Some(session_key);
+                                    if output_protection.observe(&dependencies, authority).is_err() { break; }
+                                }
                                 Ok(den_protocol::RuntimeStreamEvent::ProviderActivity) => {
                                     provider_activity_seen = true;
                                 }
@@ -3047,7 +3208,7 @@ async fn run_start_with_recovery_source(
                                         )
                                         .await;
                                     }
-                                    persist_runtime_event_as_bearwire(
+                                    persist_runtime_event_as_bearwire_with_output_protection(
                                         &livestream_state,
                                         &pool,
                                         &session_for_task,
@@ -3057,11 +3218,12 @@ async fn run_start_with_recovery_source(
                                         runtime_event,
                                         request_id,
                                         Some(run_started_at),
+                                        &output_protection,
                                     )
                                     .await;
                                 }
                                 Err(err) => {
-                                    persist_run_failed(
+                                    persist_run_failed_with_output_protection(
                                         &pool,
                                         &session_for_task,
                                         &run_id_for_task,
@@ -3070,6 +3232,7 @@ async fn run_start_with_recovery_source(
                                         RunFailureReason::StreamError,
                                         err,
                                         None,
+                                     &output_protection,
                                     )
                                     .await;
                                     break;

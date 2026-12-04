@@ -40,7 +40,8 @@ use den_runtime::{
     native_runtime::continue_native_client_turn_event_stream,
     runtime::bearwire_projection::wire::{tool_call_finish_wire, tool_call_wire},
     tool_output_artifacts::{
-        create_tool_output_artifact, ToolOutputArtifactInput, ToolOutputArtifactRecord,
+        create_tool_output_artifact_with_output_protection, ToolOutputArtifactInput,
+        ToolOutputArtifactRecord,
     },
     turn_obligations::{self, ExpectedResponderAction},
     turn_runner::{default_tool_continue_stream_context, TurnContinueRequest},
@@ -57,15 +58,20 @@ use den_service::{
         RuntimeContextLabel,
     },
     client_sessions,
-    conversation::{persistence::get_conversation_for_external_id, viewer::ConversationViewer},
+    conversation::{
+        events::ConversationOutputProtection, persistence::get_conversation_for_external_id,
+        viewer::ConversationViewer,
+    },
     DenState,
 };
 
 use crate::auth::authenticated_bear;
 use crate::methods::parse_params;
 use crate::methods::run::{
-    docket_bounded_slice_continuation, fail_run_lifecycle, persist_run_progress,
-    persist_runtime_event_as_bearwire, report_focused_slice_outcome, RunFailureReason,
+    docket_bounded_slice_continuation, fail_run_lifecycle_with_output_protection,
+    native_run_output_protection, persist_run_progress,
+    persist_runtime_event_as_bearwire_with_output_protection, report_focused_slice_outcome,
+    RunFailureReason,
 };
 
 fn deserialize_tool_result_status<'de, D>(deserializer: D) -> Result<ToolResultStatus, D::Error>
@@ -475,10 +481,49 @@ fn continuation_conversation_id(session: &client_sessions::ClientSessionRow) -> 
         .unwrap_or_else(|| session.conversation_id.clone())
 }
 
+fn client_output_dependencies(
+    request_payload: &Value,
+    result_payload: Option<&Value>,
+) -> Result<den_core::context_dependencies::ContextDependencies, DenError> {
+    use den_core::context_dependencies::ContextDependencies;
+    let mut dependencies = ContextDependencies::from_metadata(request_payload)?;
+    if let Some(payload) = result_payload.filter(|payload| payload.is_object() || payload.is_null())
+    {
+        dependencies.union_from(&ContextDependencies::from_metadata(payload)?);
+    }
+    Ok(dependencies)
+}
+
+fn client_output_protection(
+    conversation_id: &str,
+    run: &turn_runs::TurnRunRow,
+    obligation: &turn_obligations::TurnObligationRow,
+) -> Result<ConversationOutputProtection, DenError> {
+    if obligation.run_id != run.run_id || obligation.session_id != run.session_id {
+        return Err(DenError::Authorization(
+            "Client output does not match its run.".into(),
+        ));
+    }
+    let protection = native_run_output_protection(
+        conversation_id,
+        &run.session_id,
+        &run.run_id,
+        run.bear_id,
+        run.user_id,
+    );
+    let dependencies = client_output_dependencies(
+        &obligation.request_payload,
+        obligation.result_payload.as_ref(),
+    )?;
+    let protection = protection.with_context_dependencies(&dependencies);
+    protection.authority_for_write()?;
+    Ok(protection)
+}
+
 mod hat_web_permission;
 mod hat_workspace_permission;
 use hat_web_permission::{
-    persist as persist_hat_web_fetch_permission,
+    persist_with_output_protection as persist_hat_web_fetch_permission,
     validate_decision as validate_web_fetch_permission_decision,
 };
 
@@ -622,6 +667,14 @@ pub(crate) fn spawn_continuation_task(
             compatibility_backend: Some("native".to_string()),
         };
         let retry_pauses = continuation_retry_pauses();
+        let mut output_protection = native_run_output_protection(
+            &conversation_id,
+            &run.session_id,
+            &run.run_id,
+            run.bear_id,
+            run.user_id,
+        );
+        let mut output_session_key = None;
         'continuation_attempts: for attempt_index in 0..=retry_pauses.len() {
             let attempt_number = attempt_index + 1;
             if attempt_index > 0 {
@@ -803,7 +856,7 @@ pub(crate) fn spawn_continuation_task(
                                                 idle_watchdog_timeout.as_millis()
                                             )
                                         };
-                                        fail_run_lifecycle(
+                                        fail_run_lifecycle_with_output_protection(
                                             &pool,
                                             &run.session_id,
                                             &run.run_id,
@@ -812,6 +865,7 @@ pub(crate) fn spawn_continuation_task(
                                             RunFailureReason::ContinuationWatchdogTimeout,
                                             message,
                                             Some(context),
+                                         &output_protection,
                                         )
                                         .await;
                                         fatal_stream_failure_seen = true;
@@ -824,6 +878,25 @@ pub(crate) fn spawn_continuation_task(
                             break;
                         };
                         match item {
+                            Ok(den_protocol::RuntimeStreamEvent::ContextDependencies {
+                                session_key,
+                                dependencies,
+                            }) => {
+                                if output_session_key
+                                    .as_ref()
+                                    .is_some_and(|key| key != &session_key)
+                                {
+                                    output_protection.invalidate();
+                                    fatal_stream_failure_seen = true;
+                                    break;
+                                }
+                                let authority = den_runtime::native_runtime::personal_output_authority_for_session(&session_key, run.bear_id, run.user_id);
+                                output_session_key = Some(session_key);
+                                if output_protection.observe(&dependencies, authority).is_err() {
+                                    fatal_stream_failure_seen = true;
+                                    break;
+                                }
+                            }
                             Ok(den_protocol::RuntimeStreamEvent::ProviderActivity) => {
                                 provider_activity_seen = true;
                                 last_provider_activity_at = Some(Instant::now());
@@ -899,7 +972,7 @@ pub(crate) fn spawn_continuation_task(
                                     )
                                     .await;
                                 }
-                                persist_runtime_event_as_bearwire(
+                                persist_runtime_event_as_bearwire_with_output_protection(
                                     &livestream_state,
                                     &pool,
                                     &run.session_id,
@@ -909,6 +982,7 @@ pub(crate) fn spawn_continuation_task(
                                     runtime_event,
                                     request_id,
                                     Some(continuation_started_at),
+                                    &output_protection,
                                 )
                                 .await;
                                 last_event_sequence =
@@ -944,10 +1018,15 @@ pub(crate) fn spawn_continuation_task(
                                 };
                                 let is_retryable = continuation_error_retryable(&err);
                                 if should_retry_continuation_error(&err, attempt_index) {
-                                    retryable_stream_error = Some(err.to_string());
+                                    retryable_stream_error =
+                                        Some(if output_protection.is_protected() {
+                                            "Protected model stream will be retried.".to_string()
+                                        } else {
+                                            err.to_string()
+                                        });
                                     break;
                                 }
-                                fail_run_lifecycle(
+                                fail_run_lifecycle_with_output_protection(
                                     &pool,
                                     &run.session_id,
                                     &run.run_id,
@@ -961,6 +1040,7 @@ pub(crate) fn spawn_continuation_task(
                                         "retry_exhausted": is_retryable,
                                         "retry_pauses_seconds": continuation_retry_pauses_seconds(),
                                     })),
+                                    &output_protection,
                                 )
                                 .await;
                                 break 'continuation_attempts;
@@ -1025,7 +1105,7 @@ pub(crate) fn spawn_continuation_task(
                         continue 'continuation_attempts;
                     }
                     if !terminal_or_wait_seen && !cancellation_seen {
-                        fail_run_lifecycle(
+                        fail_run_lifecycle_with_output_protection(
                         &pool,
                         &run.session_id,
                         &run.run_id,
@@ -1049,6 +1129,7 @@ pub(crate) fn spawn_continuation_task(
                             "retry_exhausted": true,
                             "retry_pauses_seconds": continuation_retry_pauses_seconds(),
                         })),
+                     &output_protection,
                     )
                     .await;
                     } else {
@@ -1105,7 +1186,7 @@ pub(crate) fn spawn_continuation_task(
                     .await;
                         continue 'continuation_attempts;
                     }
-                    fail_run_lifecycle(
+                    fail_run_lifecycle_with_output_protection(
                         &pool,
                         &run.session_id,
                         &run.run_id,
@@ -1119,6 +1200,7 @@ pub(crate) fn spawn_continuation_task(
                             "retry_exhausted": is_retryable,
                             "retry_pauses_seconds": continuation_retry_pauses_seconds(),
                         })),
+                        &output_protection,
                     )
                     .await;
                     break 'continuation_attempts;
@@ -1289,9 +1371,11 @@ pub(crate) async fn client_tool_result_result(
         CustomError::Session("BearWire session disappeared during run continuation".to_string())
     })?;
     let continuation_conversation_id = continuation_conversation_id(&session);
+    let output_protection =
+        client_output_protection(&continuation_conversation_id, &run, &obligation)?;
     let mut compacted = compact_client_tool_result(&input);
     if compacted.truncated {
-        if let Ok(artifact) = create_tool_output_artifact(
+        if let Ok(artifact) = create_tool_output_artifact_with_output_protection(
             &state.sqlx_pool,
             ToolOutputArtifactInput {
                 bear_id: bear.id,
@@ -1302,10 +1386,15 @@ pub(crate) async fn client_tool_result_result(
                 tool_call_id: tool_call_id.clone(),
                 tool_name: input.tool_name.clone(),
                 source: "bearwire_client",
-                content_text: input.content.clone(),
+                // The JSON audit copy receives storage-only authority metadata.
+                // Preserve its original textual projection for model-facing reads.
+                content_text: Some(input.content.clone().unwrap_or_else(|| {
+                    serde_json::to_string_pretty(params).unwrap_or_else(|_| params.to_string())
+                })),
                 content_json: Some(params.clone()),
                 metadata: json!({ "status": status.as_str() }),
             },
+            &output_protection,
         )
         .await
         {
@@ -1317,23 +1406,26 @@ pub(crate) async fn client_tool_result_result(
     }
     let payload = compacted.payload.clone();
     let event_payload = bearwire_finish_payload(&input, payload.clone());
-    persist_work_git_commit_artifact(
-        state,
-        bear.id,
-        user_id,
-        &session_id,
-        input.tool_name.as_deref(),
-        status,
-        &input.structured_content,
-    )
-    .await;
-    persist_work_cargo_evidence(
-        state,
-        &session_id,
-        input.tool_name.as_deref(),
-        &input.structured_content,
-    )
-    .await;
+    // These Work evidence writers do not yet share the personal-output fence.
+    if !output_protection.is_protected() {
+        persist_work_git_commit_artifact(
+            state,
+            bear.id,
+            user_id,
+            &session_id,
+            input.tool_name.as_deref(),
+            status,
+            &input.structured_content,
+        )
+        .await;
+        persist_work_cargo_evidence(
+            state,
+            &session_id,
+            input.tool_name.as_deref(),
+            &input.structured_content,
+        )
+        .await;
+    }
 
     if !den_runtime::native_runtime::native_client_run_exists(
         &continuation_conversation_id,
@@ -1353,16 +1445,18 @@ pub(crate) async fn client_tool_result_result(
         CustomError::ValidationError("client.tool.result requires attempt_token".to_string())
     })?;
     let attempt_token_hash = turn_obligations::lease_attempt_token_hash(&attempt_token);
-    let coordinator_outcome = client_obligation_coordinator::record_and_settle_tool_result(
-        &state.sqlx_pool,
-        &run,
-        &obligation,
-        &attempt_token_hash,
-        "tool",
-        &tool_call_id,
-        payload.clone(),
-    )
-    .await?;
+    let coordinator_outcome =
+        client_obligation_coordinator::record_and_settle_tool_result_with_output_protection(
+            &state.sqlx_pool,
+            &run,
+            &obligation,
+            &attempt_token_hash,
+            "tool",
+            &tool_call_id,
+            payload.clone(),
+            &output_protection,
+        )
+        .await?;
     match coordinator_outcome {
         ToolResultCoordinatorOutcome::DuplicateConflict { existing_hash } => {
             Err(CustomError::ValidationError(format!(
@@ -1397,12 +1491,13 @@ pub(crate) async fn client_tool_result_result(
             event.session_id = Some(session_id.clone());
             event.run_id = Some(run_id.clone());
             event.subject = Some(format!("resource/tool_call/{tool_call_id}"));
-            let persisted = bearwire_events::append_bearwire_event(
+            let persisted = bearwire_events::append_bearwire_event_with_output_protection(
                 &state.sqlx_pool,
                 &session_id,
                 Some(bear.id),
                 Some(user_id),
                 event,
+                &output_protection,
             )
             .await?;
             let content = compacted.content.clone();
@@ -1454,12 +1549,13 @@ pub(crate) async fn client_tool_result_result(
             event.session_id = Some(session_id.clone());
             event.run_id = Some(run_id.clone());
             event.subject = Some(format!("resource/tool_call/{tool_call_id}"));
-            let persisted = bearwire_events::append_bearwire_event(
+            let persisted = bearwire_events::append_bearwire_event_with_output_protection(
                 &state.sqlx_pool,
                 &session_id,
                 Some(bear.id),
                 Some(user_id),
                 event,
+                &output_protection,
             )
             .await?;
             let content = compacted.content.clone();
@@ -1604,6 +1700,8 @@ pub(crate) async fn client_permission_result_result(
         CustomError::Session("BearWire session disappeared during run continuation".to_string())
     })?;
     let continuation_conversation_id = continuation_conversation_id(&session);
+    let output_protection =
+        client_output_protection(&continuation_conversation_id, &run, &obligation)?;
     if !den_runtime::native_runtime::native_client_run_exists(
         &continuation_conversation_id,
         &session_id,
@@ -1653,17 +1751,18 @@ pub(crate) async fn client_permission_result_result(
         }
     }
     let coordinator_outcome = if let Some(grant) = workspace_grant.as_ref() {
-        client_obligation_coordinator::record_and_settle_workspace_hat_permission_result(
+        client_obligation_coordinator::record_and_settle_workspace_hat_permission_result_with_output_protection(
             &state.sqlx_pool,
             &run,
             &obligation,
             &permission_id,
             payload.clone(),
             grant,
+            &output_protection,
         )
         .await?
     } else {
-        client_obligation_coordinator::record_and_settle_permission_result(
+        client_obligation_coordinator::record_and_settle_permission_result_with_output_protection(
             &state.sqlx_pool,
             &run,
             &obligation,
@@ -1671,6 +1770,7 @@ pub(crate) async fn client_permission_result_result(
             "permission",
             &permission_id,
             payload.clone(),
+            &output_protection,
         )
         .await?
     };
@@ -1730,12 +1830,13 @@ pub(crate) async fn client_permission_result_result(
             event.session_id = Some(session_id.clone());
             event.run_id = Some(run_id.clone());
             event.subject = Some(format!("resource/permission_request/{permission_id}"));
-            let persisted = bearwire_events::append_bearwire_event(
+            let persisted = bearwire_events::append_bearwire_event_with_output_protection(
                 &state.sqlx_pool,
                 &session_id,
                 Some(bear.id),
                 Some(user_id),
                 event,
+                &output_protection,
             )
             .await?;
             let policy = ClientToolName::from_provider_alias(&tool_name)
@@ -1761,12 +1862,13 @@ pub(crate) async fn client_permission_result_result(
             dispatch_event.session_id = Some(session_id.clone());
             dispatch_event.run_id = Some(run_id.clone());
             dispatch_event.subject = Some(format!("resource/tool_call/{tool_call_id}"));
-            let dispatch_persisted = bearwire_events::append_bearwire_event(
+            let dispatch_persisted = bearwire_events::append_bearwire_event_with_output_protection(
                 &state.sqlx_pool,
                 &session_id,
                 Some(bear.id),
                 Some(user_id),
                 dispatch_event,
+                &output_protection,
             )
             .await?;
             Ok(json!({
@@ -1804,7 +1906,7 @@ pub(crate) async fn client_permission_result_result(
             let grant_error = if transitioned.is_some() && decision == PermissionDecisionInput::AllowHatHost {
                 persist_hat_web_fetch_permission(
                     &state.sqlx_pool, bear.id, user_id, &continuation_conversation_id,
-                    &session_id, &obligation.request_payload,
+                    &session_id, &obligation.request_payload, &output_protection,
                 ).await.err()
             } else {
                 None
@@ -1834,8 +1936,8 @@ pub(crate) async fn client_permission_result_result(
             event.session_id = Some(session_id.clone());
             event.run_id = Some(run_id.clone());
             event.subject = Some(format!("resource/permission_request/{permission_id}"));
-            let event_sequence = match bearwire_events::append_bearwire_event(
-                &state.sqlx_pool, &session_id, Some(bear.id), Some(user_id), event,
+            let event_sequence = match bearwire_events::append_bearwire_event_with_output_protection(
+                &state.sqlx_pool, &session_id, Some(bear.id), Some(user_id), event, &output_protection,
             ).await {
                 Ok(persisted) => Some(persisted.sequence_no),
                 Err(error) => {
@@ -1895,6 +1997,10 @@ fn compacted_artifact_ref(artifact: &ToolOutputArtifactRecord) -> &str {
         .as_deref()
         .unwrap_or(&artifact.artifact_ref)
 }
+#[cfg(test)]
+#[path = "client/output_protection_tests.rs"]
+mod output_protection_tests;
+
 #[cfg(test)]
 #[path = "client/provider_failure_tests.rs"]
 mod provider_failure_tests;

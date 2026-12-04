@@ -1,7 +1,10 @@
 //! Adapts Den-native runtime semantic events into bear_channel SSE for web chat.
 
+use den_core::{context_dependencies::ContextDependencies, ids::AgentLoopSessionKey, DenError};
+use den_service::conversation::events::ConversationOutputProtection;
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
@@ -201,8 +204,67 @@ fn runtime_stream_event_to_bear_channel_bytes(
                 .map(|value| bear_channel_sse_bytes(&value))
                 .collect()
         }
-        RuntimeStreamEvent::ProviderActivity
+        RuntimeStreamEvent::ContextDependencies { .. }
+        | RuntimeStreamEvent::ProviderActivity
         | RuntimeStreamEvent::UntranslatedProviderEvent { .. } => Vec::new(),
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SharedOutputProtection {
+    bear_id: Uuid,
+    user_id: i32,
+    state: Arc<Mutex<OutputProtectionState>>,
+}
+
+#[derive(Default)]
+struct OutputProtectionState {
+    session_key: Option<AgentLoopSessionKey>,
+    protection: ConversationOutputProtection,
+}
+
+impl SharedOutputProtection {
+    pub(crate) fn new(bear_id: Uuid, user_id: i32) -> Self {
+        Self {
+            bear_id,
+            user_id,
+            state: Arc::new(Mutex::new(OutputProtectionState::default())),
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<ConversationOutputProtection, DenError> {
+        self.state
+            .lock()
+            .map(|state| state.protection.clone())
+            .map_err(|_| DenError::Authorization("Output protection is unavailable.".into()))
+    }
+
+    fn observe(
+        &self,
+        session_key: AgentLoopSessionKey,
+        dependencies: &ContextDependencies,
+    ) -> Result<(), DenError> {
+        let authority = den_runtime::native_runtime::personal_output_authority_for_session(
+            &session_key,
+            self.bear_id,
+            self.user_id,
+        );
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| DenError::Authorization("Output protection is unavailable.".into()))?;
+        if state
+            .session_key
+            .as_ref()
+            .is_some_and(|key| key != &session_key)
+        {
+            state.protection.invalidate();
+            return Err(DenError::Authorization(
+                "Output dependency session changed.".into(),
+            ));
+        }
+        state.session_key = Some(session_key);
+        state.protection.observe(dependencies, authority)
     }
 }
 
@@ -214,6 +276,7 @@ pub struct NativeWebChatUpstreamStream {
     pending: VecDeque<Bytes>,
     runtime_event_sequence: u64,
     finished: bool,
+    output_protection: Option<SharedOutputProtection>,
 }
 
 impl NativeWebChatUpstreamStream {
@@ -229,7 +292,13 @@ impl NativeWebChatUpstreamStream {
             pending: VecDeque::new(),
             runtime_event_sequence: 0,
             finished: false,
+            output_protection: None,
         }
+    }
+
+    pub(crate) fn with_output_protection(mut self, protection: SharedOutputProtection) -> Self {
+        self.output_protection = Some(protection);
+        self
     }
 
     fn push_error_bytes(&mut self, message: impl Into<String>, error_type: &str) {
@@ -264,6 +333,30 @@ impl Stream for NativeWebChatUpstreamStream {
             match ready!(this.inner.as_mut().poll_next(cx)) {
                 Some(Ok(event)) => {
                     let mut values = match event {
+                        RuntimeStreamEvent::ContextDependencies {
+                            session_key,
+                            dependencies,
+                        } => {
+                            let observed = this
+                                .output_protection
+                                .as_ref()
+                                .ok_or_else(|| {
+                                    DenError::Authorization(
+                                        "Output protection is unavailable.".into(),
+                                    )
+                                })
+                                .and_then(|protection| {
+                                    protection.observe(session_key, &dependencies)
+                                });
+                            if observed.is_err() {
+                                this.push_error_bytes(
+                                    "Output persistence is no longer authorized.",
+                                    "runtime_permission_denied",
+                                );
+                                return Poll::Ready(this.pending.pop_front().map(Ok));
+                            }
+                            continue;
+                        }
                         RuntimeStreamEvent::Semantic(semantic) => {
                             runtime_semantic_to_bear_channel_events(semantic, Some(&request_id))
                         }

@@ -4,6 +4,7 @@ use std::{
 };
 
 use den_core::{
+    context_dependencies::ContextDependencies,
     execution_context::RuntimeContextLabel,
     governance::Governance,
     tools::capability_catalog::{CapabilityEntry, SessionCapabilityDescriptor},
@@ -11,7 +12,7 @@ use den_core::{
 };
 use den_docket::TaskListProjection;
 use den_protocol::ContextBudgetReport;
-use den_service::conversation::dependencies::ContextDependencies;
+
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -115,6 +116,9 @@ pub struct AgentLoopSession {
     /// its current message tail. Retain across clones and message replacement;
     /// never expose these private locators through session_info.
     pub context_dependencies: ContextDependencies,
+    pub personal_recall: Option<super::RuntimePersonalRecall>,
+    /// Includes omitted protected rows, so generic compaction cannot reintroduce them.
+    pub protected_history: bool,
     pub tools: Vec<LlmToolDefinition>,
     pub budget_components: AssembledTurnBudgetComponents,
     pub model: String,
@@ -514,6 +518,8 @@ mod tests {
             technical_budget_recovery_start_payload: None,
             messages: Vec::new(),
             context_dependencies: Default::default(),
+            personal_recall: None,
+            protected_history: false,
             tools: Vec::new(),
             budget_components: Default::default(),
             model: "openai/test".to_string(),

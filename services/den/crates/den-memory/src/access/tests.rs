@@ -9,6 +9,25 @@ use crate::resolver::{resolve, Assertion, Resolution, Signal};
 use crate::test_support::new_test_store;
 use serde_json::json;
 
+#[test]
+fn verified_audience_snapshot_has_no_serde_implementation() {
+    trait AmbiguousSerialize<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousSerialize<()> for T {}
+    enum ImplementsSerialize {}
+    impl<T: ?Sized + serde::Serialize> AmbiguousSerialize<ImplementsSerialize> for T {}
+    let _ = <VerifiedAudience as AmbiguousSerialize<_>>::check;
+
+    trait AmbiguousDeserialize<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousDeserialize<()> for T {}
+    enum ImplementsDeserialize {}
+    impl<T: serde::Deserialize<'static>> AmbiguousDeserialize<ImplementsDeserialize> for T {}
+    let _ = <VerifiedAudience as AmbiguousDeserialize<_>>::check;
+}
+
 async fn confirmed_person(store: &BearMemoryStore, name: &str, email: &str) -> String {
     match resolve(
         store,

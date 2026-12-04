@@ -318,7 +318,9 @@ CREATE VIEW IF NOT EXISTS generic_memory_records AS
             AND c.sequence_no < e.sequence_no
         WHERE c.bear_id = r.bear_id AND c.source_kind = 'conversation'
           AND c.source_memory_id = r.memory_id
-    );
+    ) AND CASE WHEN json_valid(r.metadata_json)
+        THEN json_type(r.metadata_json, '$.den_context_dependencies') IS NULL
+        ELSE 0 END;
 
 CREATE TABLE IF NOT EXISTS memory_promotions (
     promotion_id TEXT PRIMARY KEY,

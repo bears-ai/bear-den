@@ -41,6 +41,8 @@ pub(crate) fn test_session(
         technical_budget_recovery_start_payload: None,
         messages: vec![],
         context_dependencies: Default::default(),
+        personal_recall: None,
+        protected_history: false,
         tools: vec![],
         budget_components: Default::default(),
         model: "openai/gpt-4.1".into(),

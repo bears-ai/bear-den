@@ -260,7 +260,7 @@ impl NativeChannelTurn {
         if let Some(terminal) = &self.terminal {
             return Ok(terminal.clone());
         }
-        let messages = self.stream.current_turn_messages();
+        let (messages, output_protection) = self.stream.current_turn_snapshot()?;
         ToolTranscript {
             pool: &self.pool,
             bear: self.bear,
@@ -268,6 +268,7 @@ impl NativeChannelTurn {
             external: &self.external,
             session: &self.session,
             request: &self.input.request.to_string(),
+            output_protection: output_protection.clone(),
         }
         .persist(&messages)
         .await?;
@@ -283,7 +284,8 @@ impl NativeChannelTurn {
                 Some(self.input.request.to_string()),
                 self.session.clone(),
                 false,
-            );
+            )
+            .with_output_protection(output_protection);
             assistant_message_id =
                 den_service::conversation::events::persist_canonical_conversation_record_with_id(
                     &context,

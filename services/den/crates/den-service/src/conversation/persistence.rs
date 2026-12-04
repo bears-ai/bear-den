@@ -90,13 +90,8 @@ fn db_decode(field: &'static str) -> impl FnOnce(sqlx::Error) -> DenError {
     move |err| DenError::Database(format!("decode conversation {field}: {err}"))
 }
 
-async fn rollback_append_message_tx(
-    tx: sqlx::Transaction<'_, sqlx::Postgres>,
-) -> Result<(), DenError> {
-    tx.rollback()
-        .await
-        .map_err(db_err("rollback append conversation message tx"))
-}
+mod append;
+pub use append::{append_message, append_message_on};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConversationHistoryProjection {
@@ -1037,116 +1032,6 @@ fn decode_message_rows(rows: Vec<PgRow>) -> Result<Vec<PersistedConversationMess
             })
         })
         .collect()
-}
-
-pub async fn append_message(
-    pool: &PgPool,
-    conversation_id: Uuid,
-    message: &ConversationMessageWrite,
-) -> Result<AppendedConversationMessage, DenError> {
-    let message_type = message.message_type.as_str();
-    let role = message.role.map(|r| r.as_str());
-    let visibility = message.visibility.as_str();
-    let content_text = message.content_text.as_str();
-    let content_json = message.content_json.clone();
-    let provider_message_id = message.provider_message_id.as_deref();
-    let source_event_id = message.source_event_id.as_deref();
-    let created_at = message.created_at.as_deref();
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(db_err("begin append conversation message tx"))?;
-
-    if let Some(source_event_id) = source_event_id {
-        if let Some(existing) = sqlx::query(
-            r"SELECT id, sequence_no FROM conversation_messages
-               WHERE conversation_id = $1 AND source_event_id = $2 LIMIT 1",
-        )
-        .bind(conversation_id)
-        .bind(source_event_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_err("lookup conversation message source_event_id"))?
-        {
-            rollback_append_message_tx(tx).await?;
-            return Ok(AppendedConversationMessage {
-                id: existing.try_get("id").map_err(db_decode("message id"))?,
-                sequence_no: existing
-                    .try_get("sequence_no")
-                    .map_err(db_decode("message sequence_no"))?,
-            });
-        }
-    }
-
-    let allocator_row = sqlx::query(
-        r"UPDATE conversations SET next_message_sequence = next_message_sequence + 1,
-           updated_at = NOW() WHERE id = $1
-           RETURNING next_message_sequence - 1 AS sequence_no",
-    )
-    .bind(conversation_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_err("allocate conversation message sequence"))?;
-    let sequence_no: i64 = allocator_row
-        .try_get("sequence_no")
-        .map_err(db_decode("allocated sequence_no"))?;
-
-    let inserted = sqlx::query(
-        r"INSERT INTO conversation_messages (
-             conversation_id, sequence_no, message_type, role, visibility,
-             content_text, content_json, source_event_id, provider_message_id, created_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::timestamptz, NOW()))
-           RETURNING id",
-    )
-    .bind(conversation_id)
-    .bind(sequence_no)
-    .bind(message_type)
-    .bind(role)
-    .bind(visibility)
-    .bind(content_text)
-    .bind(content_json)
-    .bind(source_event_id)
-    .bind(provider_message_id)
-    .bind(created_at)
-    .fetch_one(&mut *tx)
-    .await;
-
-    let id = match inserted {
-        Ok(row) => row
-            .try_get("id")
-            .map_err(db_decode("inserted message id"))?,
-        Err(err) => {
-            rollback_append_message_tx(tx).await?;
-            if let Some(source_event_id) = source_event_id {
-                if let Some(existing) = sqlx::query(
-                    r"SELECT id, sequence_no FROM conversation_messages
-                       WHERE conversation_id = $1 AND source_event_id = $2 LIMIT 1",
-                )
-                .bind(conversation_id)
-                .bind(source_event_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(db_err(
-                    "reload duplicate conversation message after insert error",
-                ))? {
-                    return Ok(AppendedConversationMessage {
-                        id: existing.try_get("id").map_err(db_decode("message id"))?,
-                        sequence_no: existing
-                            .try_get("sequence_no")
-                            .map_err(db_decode("message sequence_no"))?,
-                    });
-                }
-            }
-            return Err(DenError::Database(format!(
-                "append conversation message: {err}"
-            )));
-        }
-    };
-
-    tx.commit()
-        .await
-        .map_err(db_err("commit append conversation message tx"))?;
-    Ok(AppendedConversationMessage { id, sequence_no })
 }
 
 pub async fn insert_message_if_absent(

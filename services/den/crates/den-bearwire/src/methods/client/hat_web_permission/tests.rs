@@ -132,4 +132,5 @@ async fn admin_hat_host_permission_persists_only_the_owned_hat_and_exact_host(po
             .1,
         web_policy::WebApprovalDecision::RequiresApproval
     );
+    super::output_tests::assert_protected_grant_persistence(&pool, bear_id, admin, own.id).await;
 }

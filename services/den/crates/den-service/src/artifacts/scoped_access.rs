@@ -51,6 +51,7 @@ pub async fn authorize_for_reader(
 ) -> Result<ArtifactMetadata, DenError> {
     let row=sqlx::query_as!(ArtifactRow,"SELECT id,artifact_ref,bear_id,created_by_user_id,owner_profile,kind,title,summary,content_type,storage_kind,storage_key,content_bytes,content_sha256,lifecycle,visibility,provenance,metadata,expires_at,finalized_at,deleted_at,created_at,updated_at FROM artifacts WHERE artifact_ref=$1",reference.as_str()).fetch_optional(pool).await?.ok_or_else(||DenError::NotFound("artifact unavailable".into()))?;
     let artifact = artifact_from_row(row)?;
+    den_core::context_dependencies::require_unrestricted_metadata(&artifact.metadata)?;
     let allowed = match reader {
         ArtifactReader::Human(user) => {
             crate::bears::db::membership_role_for_user(pool, user.get(), artifact.bear_id)

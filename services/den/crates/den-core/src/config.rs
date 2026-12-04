@@ -182,6 +182,9 @@ pub struct Config {
     pub model_tool_budget_multipliers: HashMap<String, f64>,
     /// Directory for per-Bear SQLite databases (`BEAR_SQLITE_DATA_DIR`, default `/var/lib/den/bear-sqlite`).
     pub bear_sqlite_data_dir: String,
+    /// Request-local owner-approved preferred-name recall (`PERSONAL_MEMORY_RECALL_ENABLED`).
+    /// Disabled by default; independent of candidate capture consent.
+    pub personal_memory_recall_enabled: bool,
 
     /// S3-compatible endpoint (e.g. `http://bears-garage:3900`). Empty = media upload disabled.
     pub s3_endpoint: String,
@@ -757,6 +760,7 @@ impl Config {
             default_llm_model,
             model_tool_budget_multipliers,
             bear_sqlite_data_dir,
+            personal_memory_recall_enabled: parse_bool_env("PERSONAL_MEMORY_RECALL_ENABLED", false),
             s3_endpoint,
             s3_bucket,
             s3_region,
@@ -986,6 +990,7 @@ impl Config {
             default_llm_model: "gpt-4.1".into(),
             model_tool_budget_multipliers: HashMap::new(),
             bear_sqlite_data_dir: "/var/lib/den/bear-sqlite".into(),
+            personal_memory_recall_enabled: false,
             s3_endpoint: String::new(),
             s3_bucket: String::new(),
             s3_region: "garage".into(),

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE turn_obligations o\n          SET request_payload = $4::jsonb,\n              result_payload = CASE WHEN o.result_payload IS NULL THEN NULL::jsonb ELSE $4::jsonb END,\n              updated_at = NOW()\n          FROM turn_runs r\n          WHERE o.run_id = r.run_id AND r.bear_id = $1\n            AND EXISTS (\n                SELECT 1 FROM jsonb_array_elements(\n                    CASE WHEN jsonb_typeof(o.request_payload->'den_context_dependencies'->'personal_facts') = 'array'\n                         THEN o.request_payload->'den_context_dependencies'->'personal_facts'\n                         ELSE '[]'::jsonb END\n                    || CASE WHEN jsonb_typeof(o.result_payload->'den_context_dependencies'->'personal_facts') = 'array'\n                            THEN o.result_payload->'den_context_dependencies'->'personal_facts'\n                            ELSE '[]'::jsonb END\n                ) d WHERE d->>'bear_id' = $2 AND d->>'fact_id' = ANY($3)\n            )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "TextArray",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0323edfb629bad2b42278cbd738ef95dfad057852efb2226f61ccd1b4d48c2e4"
+}

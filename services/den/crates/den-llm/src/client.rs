@@ -4,6 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::LlmSendPolicy;
 use futures::Stream;
 use reqwest::{
     header::{HeaderName, HeaderValue},
@@ -186,7 +187,7 @@ impl LlmApiStyle {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ChatCompletionRequest {
     pub model: String,
     pub messages: Vec<ChatMessage>,
@@ -197,6 +198,33 @@ pub struct ChatCompletionRequest {
     pub max_tokens: Option<u32>,
     pub thinking_effort: Option<ThinkingEffort>,
     pub telemetry: Option<LlmRequestTelemetry>,
+    /// Transient local authorization; excluded from both provider body projections.
+    pub send_policy: LlmSendPolicy,
+}
+
+impl std::fmt::Debug for ChatCompletionRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = f.debug_struct("ChatCompletionRequest");
+        if matches!(self.send_policy, LlmSendPolicy::Authorized(_)) {
+            return debug
+                .field("messages", &"[REDACTED]")
+                .field("tools", &"[REDACTED]")
+                .field("send_policy", &self.send_policy)
+                .finish_non_exhaustive();
+        }
+        // Preserve the existing Standard request Debug projection.
+        debug
+            .field("model", &self.model)
+            .field("messages", &self.messages)
+            .field("tools", &self.tools)
+            .field("stream", &self.stream)
+            .field("tool_choice", &self.tool_choice)
+            .field("temperature", &self.temperature)
+            .field("max_tokens", &self.max_tokens)
+            .field("thinking_effort", &self.thinking_effort)
+            .field("telemetry", &self.telemetry)
+            .finish()
+    }
 }
 
 fn chat_message_chain_diagnostic(messages: &[ChatMessage]) -> Value {
@@ -569,26 +597,50 @@ async fn send_llm_provider_request_with_retries(
     build_request: impl FnMut() -> RequestBuilder,
     api_style: LlmApiStyle,
     started: Instant,
+    send_policy: &LlmSendPolicy,
 ) -> Result<(Response, u32), DenError> {
-    send_llm_provider_request_with_retry_delay(
+    send_llm_provider_request_with_policy_and_retry_delay(
         build_request,
         api_style,
         started,
+        send_policy,
         sleep_llm_provider_retry_delay,
     )
     .await
 }
 
-// The delay seam lets tests exercise the production retry loop without real backoff.
+#[cfg(test)]
 async fn send_llm_provider_request_with_retry_delay<F: std::future::Future<Output = ()>>(
+    build_request: impl FnMut() -> RequestBuilder,
+    api_style: LlmApiStyle,
+    started: Instant,
+    sleep: impl FnMut(Duration) -> F,
+) -> Result<(Response, u32), DenError> {
+    send_llm_provider_request_with_policy_and_retry_delay(
+        build_request,
+        api_style,
+        started,
+        &LlmSendPolicy::Standard,
+        sleep,
+    )
+    .await
+}
+
+// The delay seam lets tests exercise the production retry loop without real backoff.
+async fn send_llm_provider_request_with_policy_and_retry_delay<
+    F: std::future::Future<Output = ()>,
+>(
     mut build_request: impl FnMut() -> RequestBuilder,
     api_style: LlmApiStyle,
     started: Instant,
+    send_policy: &LlmSendPolicy,
     mut sleep: impl FnMut(Duration) -> F,
 ) -> Result<(Response, u32), DenError> {
     for attempt_index in 0..=LLM_PROVIDER_RETRY_DELAYS.len() {
         let attempt_number = attempt_index as u32 + 1;
-        let failure = match build_request().send().await {
+        let request = build_request();
+        send_policy.authorize().await?;
+        let failure = match request.send().await {
             Ok(resp) => {
                 if resp.status().is_success() || !llm_provider_error_retryable_status(resp.status())
                 {
@@ -733,21 +785,38 @@ impl Drop for TimedLlmByteStream {
 #[derive(Clone)]
 pub struct LlmClient {
     http: reqwest::Client,
+    authorized_http: reqwest::Client,
     base_url: String,
     default_model: String,
 }
 
 impl LlmClient {
     pub fn new(config: &Config) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_mins(5))
-            .connect_timeout(Duration::from_secs(10))
+        let builder = || {
+            reqwest::Client::builder()
+                .timeout(Duration::from_mins(5))
+                .connect_timeout(Duration::from_secs(10))
+        };
+        let http = builder().build().expect("reqwest client for llm");
+        // Hidden redirects/retries could resend revocable context without invoking
+        // its authorizer. Standard requests keep their existing HTTP semantics.
+        let authorized_http = builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .build()
-            .expect("reqwest client for llm");
+            .expect("reqwest client for authorized llm sends");
         Self {
             http,
+            authorized_http,
             base_url: config.llm_api_url.trim_end_matches('/').to_string(),
             default_model: normalize_llm_model_handle(&config.default_llm_model),
+        }
+    }
+
+    fn http_for_policy(&self, policy: &LlmSendPolicy) -> &reqwest::Client {
+        match policy {
+            LlmSendPolicy::Standard => &self.http,
+            LlmSendPolicy::Authorized(_) => &self.authorized_http,
         }
     }
 
@@ -815,13 +884,17 @@ impl LlmClient {
         let body = request.to_body();
         let (resp, attempts) = send_llm_provider_request_with_retries(
             || {
-                let mut req = self.http.post(&url).json(&body);
+                let mut req = self
+                    .http_for_policy(&request.send_policy)
+                    .post(&url)
+                    .json(&body);
                 req = apply_bears_telemetry_headers(req, request.telemetry.as_ref());
                 req = apply_bifrost_virtual_key_header(req, request.telemetry.as_ref());
                 apply_bifrost_session_cache_headers(req, request.telemetry.as_ref())
             },
             LlmApiStyle::ChatCompletionsStream,
             started,
+            &request.send_policy,
         )
         .await?;
         let http_status = resp.status().as_u16();
@@ -832,7 +905,7 @@ impl LlmClient {
                     attempts,
                     &url,
                     &body,
-                    request.telemetry.as_ref(),
+                    request,
                     LlmApiStyle::ChatCompletionsStream,
                     started,
                 )
@@ -879,13 +952,17 @@ impl LlmClient {
         let body = request.to_responses_body();
         let (resp, attempts) = send_llm_provider_request_with_retries(
             || {
-                let mut req = self.http.post(&url).json(&body);
+                let mut req = self
+                    .http_for_policy(&request.send_policy)
+                    .post(&url)
+                    .json(&body);
                 req = apply_bears_telemetry_headers(req, request.telemetry.as_ref());
                 req = apply_bifrost_virtual_key_header(req, request.telemetry.as_ref());
                 apply_bifrost_session_cache_headers(req, request.telemetry.as_ref())
             },
             LlmApiStyle::ResponsesStream,
             started,
+            &request.send_policy,
         )
         .await?;
         let http_status = resp.status().as_u16();
@@ -896,7 +973,7 @@ impl LlmClient {
                     attempts,
                     &url,
                     &body,
-                    request.telemetry.as_ref(),
+                    request,
                     LlmApiStyle::ResponsesStream,
                     started,
                 )
@@ -922,7 +999,7 @@ impl LlmClient {
         attempts: u32,
         url: &str,
         body: &Value,
-        telemetry: Option<&LlmRequestTelemetry>,
+        request: &ChatCompletionRequest,
         api_style: LlmApiStyle,
         started: Instant,
     ) -> Result<Response, DenError> {
@@ -940,9 +1017,13 @@ impl LlmClient {
             attempt = attempts + 1,
             "retrying LLM provider request without Bifrost session/cache headers"
         );
-        let mut retry = self.http.post(url).json(body);
-        retry = apply_bears_telemetry_headers(retry, telemetry);
-        retry = apply_bifrost_virtual_key_header(retry, telemetry);
+        let mut retry = self
+            .http_for_policy(&request.send_policy)
+            .post(url)
+            .json(body);
+        retry = apply_bears_telemetry_headers(retry, request.telemetry.as_ref());
+        retry = apply_bifrost_virtual_key_header(retry, request.telemetry.as_ref());
+        request.send_policy.authorize().await?;
         let final_failure = match retry.send().await {
             Ok(response) if response.status().is_success() => {
                 tracing::debug!(
@@ -1105,6 +1186,7 @@ mod tests {
             max_tokens: None,
             thinking_effort: None,
             telemetry: None,
+            send_policy: LlmSendPolicy::Standard,
         };
 
         let body = request.to_responses_body();
@@ -1132,6 +1214,7 @@ mod tests {
             max_tokens: None,
             thinking_effort: Some(ThinkingEffort::High),
             telemetry: None,
+            send_policy: LlmSendPolicy::Standard,
         };
 
         let chat_body = request.to_body();

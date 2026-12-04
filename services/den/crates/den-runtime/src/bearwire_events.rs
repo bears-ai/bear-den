@@ -5,6 +5,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
 
 use den_core::DenError;
+use den_service::conversation::events::ConversationOutputProtection;
 
 use bearwire_protocol::{
     lifecycle::{
@@ -44,8 +45,36 @@ pub async fn append_bearwire_event_on(
     session_id: &str,
     bear_id: Option<Uuid>,
     user_id: Option<i32>,
-    mut event: BearWireEvent,
+    event: BearWireEvent,
 ) -> Result<BearWireEventRow, DenError> {
+    append_bearwire_event_on_with_output_protection(
+        conn,
+        session_id,
+        bear_id,
+        user_id,
+        event,
+        &ConversationOutputProtection::default(),
+    )
+    .await
+}
+
+/// The caller must hold the matching PersonalOutputAuthority fence for protected writes.
+pub async fn append_bearwire_event_on_with_output_protection(
+    conn: &mut PgConnection,
+    session_id: &str,
+    bear_id: Option<Uuid>,
+    user_id: Option<i32>,
+    mut event: BearWireEvent,
+    protection: &ConversationOutputProtection,
+) -> Result<BearWireEventRow, DenError> {
+    if let Some(authority) = protection.authority_for_write()? {
+        authority.require_destination(
+            bear_id
+                .ok_or_else(|| DenError::Authorization("Protected event has no Bear.".into()))?,
+            user_id,
+            None,
+        )?;
+    }
     sqlx::query!(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         session_id
@@ -53,8 +82,8 @@ pub async fn append_bearwire_event_on(
     .execute(&mut *conn)
     .await?;
 
-    let initial_json = serde_json::to_value(&event)
-        .map_err(|err| DenError::System(format!("serialize BearWire event failed: {err}")))?;
+    let dependencies = protection.effective_dependencies()?;
+    let initial_json = stored_event_json(&event, &dependencies)?;
     let row = sqlx::query!(
         r#"
         INSERT INTO bearwire_events (session_id, bear_id, user_id, event_type, event_json)
@@ -83,8 +112,7 @@ pub async fn append_bearwire_event_on(
         event.session_id = Some(session_id.to_string());
     }
 
-    let final_json = serde_json::to_value(&event)
-        .map_err(|err| DenError::System(format!("serialize BearWire event failed: {err}")))?;
+    let final_json = stored_event_json(&event, &dependencies)?;
     sqlx::query!(
         "UPDATE bearwire_events SET event_json = $2 WHERE id = $1",
         id,
@@ -102,6 +130,22 @@ pub async fn append_bearwire_event_on(
         created_at,
     })
 }
+
+fn stored_event_json(
+    event: &BearWireEvent,
+    dependencies: &den_core::context_dependencies::ContextDependencies,
+) -> Result<serde_json::Value, DenError> {
+    let mut value = serde_json::to_value(event)
+        .map_err(|_| DenError::System("Serialize BearWire event failed.".into()))?;
+    if !dependencies.is_empty() {
+        dependencies.attach_to_metadata(&mut value)?;
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+#[path = "bearwire_output_tests.rs"]
+mod output_tests;
 
 pub async fn append_focused_execution_transition_on(
     conn: &mut PgConnection,
@@ -301,8 +345,55 @@ pub async fn append_bearwire_event(
     user_id: Option<i32>,
     event: BearWireEvent,
 ) -> Result<BearWireEventRow, DenError> {
+    append_bearwire_event_with_output_protection(
+        pool,
+        session_id,
+        bear_id,
+        user_id,
+        event,
+        &ConversationOutputProtection::default(),
+    )
+    .await
+}
+
+pub async fn append_bearwire_event_with_output_protection(
+    pool: &PgPool,
+    session_id: &str,
+    bear_id: Option<Uuid>,
+    user_id: Option<i32>,
+    event: BearWireEvent,
+    protection: &ConversationOutputProtection,
+) -> Result<BearWireEventRow, DenError> {
+    if let Some(authority) = protection.authority_for_write()? {
+        authority.require_destination(
+            bear_id
+                .ok_or_else(|| DenError::Authorization("Protected event has no Bear.".into()))?,
+            user_id,
+            None,
+        )?;
+        let session_id = session_id.to_owned();
+        let protection = protection.clone();
+        return authority
+            .with_pg(pool, move |conn| {
+                Box::pin(async move {
+                    append_bearwire_event_on_with_output_protection(
+                        conn,
+                        &session_id,
+                        bear_id,
+                        user_id,
+                        event,
+                        &protection,
+                    )
+                    .await
+                })
+            })
+            .await;
+    }
     let mut tx = pool.begin().await?;
-    let row = append_bearwire_event_on(&mut tx, session_id, bear_id, user_id, event).await?;
+    let row = append_bearwire_event_on_with_output_protection(
+        &mut tx, session_id, bear_id, user_id, event, protection,
+    )
+    .await?;
     tx.commit().await?;
     Ok(row)
 }

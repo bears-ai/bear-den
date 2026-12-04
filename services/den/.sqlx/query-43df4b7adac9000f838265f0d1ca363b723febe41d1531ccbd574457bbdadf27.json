@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE artifact_links l SET metadata = $4\n          FROM artifacts a\n          WHERE l.artifact_id = a.id AND a.bear_id = $1\n            AND EXISTS (\n                SELECT 1 FROM jsonb_array_elements(\n                    CASE WHEN jsonb_typeof(l.metadata->'den_context_dependencies'->'personal_facts') = 'array'\n                         THEN l.metadata->'den_context_dependencies'->'personal_facts'\n                         ELSE '[]'::jsonb END\n                ) d WHERE d->>'bear_id' = $2 AND d->>'fact_id' = ANY($3)\n            )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "TextArray",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "43df4b7adac9000f838265f0d1ca363b723febe41d1531ccbd574457bbdadf27"
+}

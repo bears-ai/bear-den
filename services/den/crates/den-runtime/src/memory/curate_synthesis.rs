@@ -127,6 +127,7 @@ fn curate_request(input: CurateRequestInput<'_>) -> Result<ChatCompletionRequest
         tool_choice: None,
         temperature: None,
         max_tokens: Some(800),
+        send_policy: Default::default(),
         thinking_effort: input.thinking_effort,
         telemetry: Some(LlmRequestTelemetry {
             bear_id: Some(input.bear_id.to_string()),

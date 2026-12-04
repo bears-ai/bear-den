@@ -66,6 +66,14 @@ async fn owner_erasure_cleans_marked_derived_messages_but_preserves_original_hum
     message(
         &f,
         f.conversation,
+        "Marked original human history remains",
+        &alice_dep,
+        true,
+    )
+    .await;
+    message(
+        &f,
+        f.conversation,
         "Alice erasure canary",
         &alice_dep,
         false,
@@ -103,6 +111,9 @@ async fn owner_erasure_cleans_marked_derived_messages_but_preserves_original_hum
         .iter()
         .any(|row| row.content_text == "Original human history remains"));
     assert!(rows.iter().any(|row| row.content_text == "Bob must remain"));
+    assert!(rows
+        .iter()
+        .any(|row| row.content_text == "Marked original human history remains"));
     let erased = rows
         .iter()
         .find(|row| row.visibility == "diagnostic_only")

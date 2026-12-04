@@ -2,7 +2,10 @@ use std::{
     fmt::Write as _,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -14,6 +17,9 @@ use tracing::{
 };
 
 use super::super::*;
+
+#[path = "send_policy_tests.rs"]
+mod send_policy_tests;
 
 pub const CANARIES: [&str; 7] = [
     "PERSONAL_CANARY",
@@ -69,6 +75,7 @@ pub fn request() -> ChatCompletionRequest {
         temperature: None,
         max_tokens: None,
         thinking_effort: None,
+        send_policy: LlmSendPolicy::Standard,
         telemetry: Some(LlmRequestTelemetry {
             request_id: Some("request-fixture".to_string()),
             conversation_id: Some("conversation-fixture".to_string()),
@@ -103,6 +110,10 @@ pub enum Reply {
         missing_bytes: usize,
     },
     Disconnect,
+    Redirect {
+        status: u16,
+        location: String,
+    },
 }
 
 impl Reply {
@@ -118,6 +129,7 @@ impl Reply {
 pub struct Server {
     pub url: String,
     task: thread::JoinHandle<Vec<String>>,
+    finished: Arc<AtomicBool>,
 }
 
 impl Server {
@@ -128,6 +140,8 @@ impl Server {
             "http://URL_USER_CANARY:URL_SECRET_CANARY@{}/v1",
             listener.local_addr().unwrap()
         );
+        let finished = Arc::new(AtomicBool::new(false));
+        let server_finished = Arc::clone(&finished);
         let task = thread::spawn(move || {
             let mut requests = Vec::new();
             for reply in replies {
@@ -145,6 +159,8 @@ impl Server {
                         Err(error) => panic!("fixture accept failed: {error}"),
                     }
                 };
+                // BSD/macOS accepted sockets inherit the listener's nonblocking mode.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
@@ -152,25 +168,54 @@ impl Server {
                     .set_write_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
                 requests.push(read_request(&mut stream));
-                if let Reply::Http {
-                    status,
-                    body,
-                    missing_bytes,
-                } = reply
-                {
-                    // Failure-body cap tests may drop the response before the fixture
-                    // finishes writing; neither side needs the remaining bytes.
-                    let _ = write!(stream,
-                        "HTTP/1.1 {status} REASON_CANARY\r\nContent-Type: application/json\r\nContent-Length: {}\r\nSet-Cookie: COOKIE_CANARY\r\nLocation: https://upstream.invalid?key=URL_SECRET_CANARY\r\nConnection: close\r\n\r\n{body}",
-                        body.len() + missing_bytes);
+                let (status, body, missing_bytes, location) = match reply {
+                    Reply::Disconnect => continue,
+                    Reply::Http {
+                        status,
+                        body,
+                        missing_bytes,
+                    } => (
+                        status,
+                        body,
+                        missing_bytes,
+                        "https://upstream.invalid?key=URL_SECRET_CANARY".to_string(),
+                    ),
+                    Reply::Redirect { status, location } => (status, String::new(), 0, location),
+                };
+                // Failure-body cap tests may drop the response before the fixture
+                // finishes writing; neither side needs the remaining bytes.
+                let _ = write!(stream,
+                    "HTTP/1.1 {status} REASON_CANARY\r\nContent-Type: application/json\r\nContent-Length: {}\r\nSet-Cookie: COOKIE_CANARY\r\nLocation: {location}\r\nConnection: close\r\n\r\n{body}",
+                    body.len() + missing_bytes);
+            }
+            // Keep observing until the call completes so denial tests can prove
+            // that zero (or no further) HTTP requests actually reached the wire.
+            while !server_finished.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(5)))
+                            .unwrap();
+                        requests.push(read_request(&mut stream));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(error) => panic!("fixture accept failed: {error}"),
                 }
             }
             requests
         });
-        Self { url, task }
+        Self {
+            url,
+            task,
+            finished,
+        }
     }
 
     pub fn finish(self) -> Vec<String> {
+        self.finished.store(true, Ordering::SeqCst);
         self.task.join().expect("fixture server")
     }
 }

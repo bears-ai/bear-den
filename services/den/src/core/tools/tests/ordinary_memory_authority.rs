@@ -24,6 +24,9 @@ use crate::{
     core::tools::session::{invoke_den_tool_for_origin, DenToolInvocationContext},
 };
 
+#[path = "personal_memory_tool_wiring.rs"]
+mod personal_recall;
+
 #[sqlx::test]
 async fn ordinary_memory_authority_follows_origin_and_owned_source_not_hat_or_prose(
     pool: PgPool,
@@ -233,6 +236,10 @@ async fn ordinary_memory_authority_follows_origin_and_owned_source_not_hat_or_pr
     )
     .await
     .is_err());
+    Box::pin(personal_recall::assert_personal_memory_tool_wiring(
+        &pool, &config, &stores, &contexts, &origins,
+    ))
+    .await?;
     drop(stores);
     std::fs::remove_dir_all(directory)?;
     Ok(())

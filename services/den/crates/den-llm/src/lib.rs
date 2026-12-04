@@ -9,6 +9,7 @@ mod embeddings;
 mod idle_byte_stream;
 mod model_options;
 pub mod model_registry;
+mod send_policy;
 mod transport_policy;
 
 pub use client::provider_failure;
@@ -22,4 +23,5 @@ pub use embeddings::{BearEmbeddingCredential, EmbeddingClient};
 pub use idle_byte_stream::byte_stream_with_idle_timeout;
 pub use model_options::{ModelOption, ToolOption};
 pub use model_registry::execution_fallback_model_handles;
+pub use send_policy::{LlmSendAuthorizer, LlmSendPolicy};
 pub use transport_policy::{primary_api_style_for_catalog_support, PrimaryTransportPreference};

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE memory_records\n              SET content_text = '', metadata_json = ?, invalid_at = COALESCE(invalid_at, ?)\n              WHERE bear_id = ? AND memory_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "2b7bb06730f72ac8318efa6c3d09673715c6f8bcf71d3b605fdd03e34fd05588"
+}

@@ -228,7 +228,8 @@ const MODELS_FLASH_ERROR_KEY: &str = "bear_models_flash_error";
 const BEAR_BUNDLE_FORMAT: &str = "bear";
 // v4 introduced permanent publication protection; v5 added direct-owner provenance/consent.
 // v6 requires erased-body/source-evidence guards and a preserved erasure ledger.
-const BEAR_BUNDLE_VERSION: u32 = 6;
+// v7 also requires generic-read protection for dependency-marked derived notes; v6 lacks it.
+const BEAR_BUNDLE_VERSION: u32 = 7;
 mod advanced_models;
 mod bundle_io;
 mod identity_reconnection;

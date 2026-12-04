@@ -73,7 +73,7 @@ pub async fn migrate_bear_sqlite_schema(pool: &SqlitePool) -> Result<(), DenErro
     normalize_legacy_import_hashed_kinds(pool).await?;
 
     // IF NOT EXISTS at bootstrap cannot replace the previous canonical view. Refresh it
-    // atomically so retained erasure-marked evidence never becomes generic model input.
+    // atomically so erased source evidence and dependency-marked derived notes stay nongeneric.
     crate::personal_facts::recreate_generic_view(pool).await?;
     Ok(())
 }

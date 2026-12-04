@@ -290,6 +290,12 @@ async fn each_loop_step_and_lazy_consumption_revalidate_selection_and_capabiliti
     let mut stream = run_agent_step_stream(&llm, &session, Some(step_context(&pool, &session)))
         .await
         .unwrap();
+    assert!(matches!(
+        stream.next().await.unwrap().unwrap(),
+        RuntimeStreamEvent::ContextDependencies { session_key, dependencies }
+            if session_key.as_str() == session.session_key
+                && dependencies == session.context_dependencies
+    ));
     let RuntimeStreamEvent::Semantic(RuntimeSemanticEvent::RunProgress {
         detail: Some(detail),
         ..

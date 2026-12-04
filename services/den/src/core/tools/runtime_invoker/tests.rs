@@ -84,6 +84,26 @@ async fn internal_dispatch_denies_before_argument_preflight_or_storage() {
 }
 
 #[test]
+fn model_runtime_and_session_fields_never_supply_process_local_memory_authority() {
+    let mut context = context(RuntimeContextLabel::ArmatureConversation);
+    context.runtime = Some(serde_json::json!({"session_key": "model-picked-key"}));
+    context.session_id = "model-picked-key".into();
+    context.request_id = Some("model-picked-key".into());
+    let origin = TurnExecutionOrigin::ArmatureConversation(ArmatureAvailability::Connected);
+    assert!(resolve_memory_authority(None, &context, origin)
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        resolve_memory_authority(
+            Some(&AgentLoopSessionKey::new("missing-private-session")),
+            &context,
+            origin
+        ),
+        Err(DenError::Authorization(_)),
+    ));
+}
+
+#[test]
 fn direct_invoker_cannot_widen_a_pair_origin_with_a_curate_or_work_profile() {
     let origin = TurnExecutionOrigin::ArmatureConversation(ArmatureAvailability::Connected);
     let pair = EffectivePolicy::compile_for_origin(origin, Governance::Interactive);

@@ -488,6 +488,7 @@ async fn detached_armature_transcript_write_retains_exclusion_after_controller_e
         &[],
         None,
         Some(lease),
+        Default::default(),
     );
     assert!(ConversationTurnLease::acquire(&pool, fixture.canonical)
         .await

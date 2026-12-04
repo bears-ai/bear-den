@@ -16,7 +16,7 @@ use sqlx::PgPool;
 use std::path::PathBuf;
 use uuid::Uuid;
 
-pub(super) struct Fixture {
+pub(crate) struct Fixture {
     pub pool: PgPool,
     pub stores: MemoryStoreManager,
     pub bear: BearId,
@@ -37,7 +37,7 @@ impl Drop for MemoryDirectory {
     }
 }
 
-pub(super) async fn new_bear(pool: &PgPool, slug: &str) -> BearId {
+pub(crate) async fn new_bear(pool: &PgPool, slug: &str) -> BearId {
     BearId::new(
         db::create_bear(
             pool,
@@ -69,7 +69,7 @@ async fn new_user(pool: &PgPool, username: &str) -> UserId {
     )
 }
 
-pub(super) async fn conversation(
+pub(crate) async fn conversation(
     pool: &PgPool,
     bear: BearId,
     owner: Option<UserId>,
@@ -195,6 +195,6 @@ impl Fixture {
     }
 }
 
-pub(super) fn assert_denied<T>(result: Result<T, DenError>) {
+pub(crate) fn assert_denied<T>(result: Result<T, DenError>) {
     assert!(matches!(result, Err(DenError::Authorization(_))));
 }

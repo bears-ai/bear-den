@@ -1,7 +1,7 @@
 use den_core::config::Config;
 use den_core::ids::BearId;
 use den_core::tools::prompt_memory::PromptMemoryVisibility;
-use den_core::DenError;
+use den_core::{context_dependencies::ContextDependencies, DenError};
 use den_docket::{
     task_list_projection_from_session_tasks, work_runs, DocketService, DocketTaskListFilter,
     PgDocketService, TaskListProjection,
@@ -30,7 +30,7 @@ use den_core::tools::work_surface::WorkSurfaceSessionHints;
 
 use super::{
     context::{
-        load_transcript_messages, load_transcript_messages_after_seq,
+        load_human_transcript, load_transcript_messages, load_transcript_messages_after_seq,
         prune_messages_for_native_conversation_with_diagnostics, repair_tool_call_message_chain,
     },
     key_memory_projection::{
@@ -110,6 +110,8 @@ impl AssembleTurnContext<'_> {
 #[derive(Debug, Clone)]
 pub struct AssembledNativeTurn {
     pub messages: Vec<ChatMessage>,
+    pub context_dependencies: ContextDependencies,
+    pub protected_history: bool,
     pub primary_model: den_service::bears::model_configurations::ResolvedPrimaryModel,
     pub key_memory_projection: Option<KeyMemoryProjectionResult>,
     /// Diagnostic for the derived-recall section (ADR-0038 Phase 2); `None` when recall is
@@ -526,6 +528,15 @@ pub(crate) async fn assemble_native_turn_with_input(
     bear: &Bear,
     current_input: CurrentInputPersistence,
 ) -> Result<AssembledNativeTurn, DenError> {
+    assemble_native_turn_with_personal_recall(ctx, bear, current_input, None).await
+}
+
+pub(crate) async fn assemble_native_turn_with_personal_recall(
+    ctx: AssembleTurnContext<'_>,
+    bear: &Bear,
+    current_input: CurrentInputPersistence,
+    personal_recall: Option<&super::RuntimePersonalRecall>,
+) -> Result<AssembledNativeTurn, DenError> {
     if bear.id != ctx.bear_id {
         return Err(DenError::Authorization(
             "turn Bear identity disagrees with its source".into(),
@@ -604,14 +615,34 @@ pub(crate) async fn assemble_native_turn_with_input(
         }
     }
 
-    let compaction_state = on_turn_assemble_compaction(
-        ctx.pool,
-        ctx.config,
-        ctx.bear_id,
-        ctx.conversation_id,
-        crate::runtime_compaction::CompactionSource::Turn(ctx.origin),
-    )
-    .await?;
+    let human_transcript = if ctx.native_runtime
+        && ctx.user_id.is_some()
+        && super::personal_recall::is_human_origin(ctx.origin)
+    {
+        Some(
+            load_human_transcript(ctx.pool, ctx.bear_id, ctx.conversation_id, personal_recall)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let protected_history = human_transcript
+        .as_ref()
+        .is_some_and(|history| history.protected_history);
+    let private_context = protected_history
+        || personal_recall.is_some_and(|recall| !recall.dependencies().is_empty());
+    let compaction_state = if private_context {
+        None
+    } else {
+        on_turn_assemble_compaction(
+            ctx.pool,
+            ctx.config,
+            ctx.bear_id,
+            ctx.conversation_id,
+            crate::runtime_compaction::CompactionSource::Turn(ctx.origin),
+        )
+        .await?
+    };
     let docket = PgDocketService::from_pool(ctx.pool);
     let cached_activity_plan_projection =
         load_cached_activity_plan_projection(&ctx, &docket).await?;
@@ -721,7 +752,20 @@ pub(crate) async fn assemble_native_turn_with_input(
             ));
         }
     }
-    let transcript_messages = if compaction_active && transcript_cutoff.is_some() {
+    let mut context_dependencies = ContextDependencies::default();
+    if let Some(recall) = personal_recall {
+        context_dependencies.union_from(recall.dependencies());
+    }
+    let transcript_messages = if let Some(history) = human_transcript {
+        let admitted = history.messages_after_seq(
+            ctx.pool,
+            ctx.bear_id,
+            ctx.conversation_id,
+            compaction_active.then_some(transcript_cutoff).flatten(),
+        );
+        context_dependencies.union_from(&admitted.context_dependencies);
+        admitted.messages
+    } else if compaction_active && transcript_cutoff.is_some() {
         load_transcript_messages_after_seq(
             ctx.pool,
             ctx.bear_id,
@@ -789,6 +833,8 @@ pub(crate) async fn assemble_native_turn_with_input(
     };
     Ok(AssembledNativeTurn {
         messages,
+        context_dependencies,
+        protected_history,
         primary_model,
         key_memory_projection: Some(projection),
         recall_diagnostic,

@@ -12,6 +12,7 @@ pub struct AssembledTurnBudgetComponents {
     pub compiled_prompt_chars: u32,
     pub key_memory_projection_chars: u32,
     pub recall_chars: u32,
+    pub personal_context_chars: u32,
     pub runtime_supplement_chars: u32,
     pub capability_discovery_chars: u32,
     pub recently_discovered_capabilities_chars: u32,
@@ -105,6 +106,12 @@ pub fn estimate_context_budget(
             "recall",
             "Retrieved recall",
             parts.recall_chars,
+            tokens_per_char,
+        ),
+        component(
+            "personal_context",
+            "Personal context",
+            parts.personal_context_chars,
             tokens_per_char,
         ),
         component(
@@ -252,6 +259,7 @@ mod tests {
             max_tokens: Some(512),
             thinking_effort: None,
             telemetry: None,
+            send_policy: Default::default(),
         };
         let report = estimate_context_budget(
             &request,
@@ -259,6 +267,7 @@ mod tests {
                 compiled_prompt_chars: 120,
                 key_memory_projection_chars: 80,
                 recall_chars: 40,
+                personal_context_chars: 0,
                 runtime_supplement_chars: 20,
                 capability_discovery_chars: 12,
                 recently_discovered_capabilities_chars: 18,
@@ -322,6 +331,7 @@ mod tests {
             max_tokens: Some(4096),
             thinking_effort: None,
             telemetry: None,
+            send_policy: Default::default(),
         };
         let report = estimate_context_budget(
             &request,
@@ -355,6 +365,7 @@ mod tests {
             max_tokens: Some(512),
             thinking_effort: None,
             telemetry: None,
+            send_policy: Default::default(),
         }
     }
 

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        CREATE VIEW IF NOT EXISTS generic_memory_records AS\n            SELECT r.* FROM memory_records r\n            WHERE NOT EXISTS (\n                SELECT 1 FROM memory_access_rules a\n                WHERE a.bear_id = r.bear_id AND a.src_memory_id = r.memory_id\n            ) AND NOT EXISTS (\n                SELECT 1 FROM personal_memory_publications p\n                WHERE p.bear_id = r.bear_id AND p.memory_id = r.memory_id\n            ) AND NOT EXISTS (\n                SELECT 1 FROM personal_memory_candidates c\n                JOIN personal_memory_erasures e\n                  ON e.bear_id = c.bear_id AND e.person_entity_id = c.person_entity_id\n                    AND c.sequence_no < e.sequence_no\n                WHERE c.bear_id = r.bear_id AND c.source_kind = 'conversation'\n                  AND c.source_memory_id = r.memory_id\n            ) AND CASE WHEN json_valid(r.metadata_json)\n                THEN json_type(r.metadata_json, '$.den_context_dependencies') IS NULL\n                ELSE 0 END\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "4c9dc556576343fe6f3da1baa07abd14b5898e87a9fbaabfd7d51f63b7bce617"
+}

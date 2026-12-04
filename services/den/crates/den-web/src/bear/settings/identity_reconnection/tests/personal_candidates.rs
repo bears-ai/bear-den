@@ -378,34 +378,33 @@ async fn real_bundle_import_quarantines_candidates_without_rewriting_person_or_p
         .unwrap();
     assert_hidden(&source, &bob, &originals).await;
 
-    let response = fixture
-        .app
-        .clone()
-        .oneshot(
+    let response = Box::pin(
+        fixture.app.clone().oneshot(
             Request::builder()
                 .uri("/bear/identityreview/export.bear")
                 .header(header::COOKIE, &fixture.cookie)
                 .body(Body::empty())
                 .unwrap(),
-        )
-        .await
-        .unwrap();
+        ),
+    )
+    .await
+    .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let (manifest, memory) = crate::bear::settings::bundle_io::read_bear_bundle(&bytes).unwrap();
-    assert_eq!(manifest.version, 6);
+    assert_eq!(manifest.version, crate::bear::settings::BEAR_BUNDLE_VERSION);
     let identities = core::list_identities(&source).await.unwrap();
     let original_identity = identities
         .iter()
         .find(|row| row.entity_id == alice.entity_id())
         .unwrap();
     assert!(!original_identity.origins.is_empty());
-    let slug = crate::bear::settings::import_creation::create(
+    let slug = Box::pin(crate::bear::settings::import_creation::create(
         &fixture.state,
         fixture.actor,
         manifest,
         memory,
-    )
+    ))
     .await
     .unwrap();
     let imported = bears_db::bear_for_user_by_slug(&fixture.pool, fixture.actor.get(), &slug)

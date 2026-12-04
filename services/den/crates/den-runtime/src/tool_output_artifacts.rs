@@ -1,6 +1,12 @@
+use den_core::context_dependencies::ContextDependencies;
+use den_service::conversation::events::ConversationOutputProtection;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{Acquire, PgConnection, PgPool};
 use uuid::Uuid;
+
+mod read;
+pub use read::{read_tool_output_artifact, read_tool_output_artifact_with_output_protection};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct ToolOutputArtifactSelectRow {
@@ -15,8 +21,7 @@ struct ToolOutputArtifactSelectRow {
 
 use den_core::{DenError, RuntimeContextLabel};
 use den_service::artifacts::{
-    self, ArtifactStorageKind, ArtifactVisibility, AttachConversationArtifactInput,
-    FinalizeArtifactInput, ReserveArtifactInput,
+    self, ArtifactStorageKind, ArtifactVisibility, FinalizeArtifactInput, ReserveArtifactInput,
 };
 
 #[derive(Debug, Clone)]
@@ -71,6 +76,91 @@ pub async fn create_tool_output_artifact(
     pool: &PgPool,
     input: ToolOutputArtifactInput,
 ) -> Result<ToolOutputArtifactRecord, DenError> {
+    create_tool_output_artifact_with_output_protection(
+        pool,
+        input,
+        &ConversationOutputProtection::default(),
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProtectedToolOutputOwner {
+    bear_id: Uuid,
+    user_id: i32,
+    conversation_id: Uuid,
+}
+
+fn artifact_denied() -> DenError {
+    DenError::Authorization("Protected tool output is unavailable or no longer authorized.".into())
+}
+
+pub async fn create_tool_output_artifact_with_output_protection(
+    pool: &PgPool,
+    mut input: ToolOutputArtifactInput,
+    protection: &ConversationOutputProtection,
+) -> Result<ToolOutputArtifactRecord, DenError> {
+    if !input.metadata.is_object() {
+        input.metadata = json!({"value": input.metadata});
+    }
+    protection.protect_metadata(&mut input.metadata)?;
+    if let Some(authority) = protection.authority_for_write()? {
+        let conversation_ref = input
+            .conversation_id
+            .as_deref()
+            .ok_or_else(artifact_denied)?;
+        let conversation_id = match Uuid::parse_str(conversation_ref) {
+            Ok(id) => id,
+            Err(_) => {
+                den_service::conversation::persistence::get_conversation_for_external_id(
+                    pool,
+                    input.bear_id,
+                    conversation_ref,
+                )
+                .await?
+                .ok_or_else(artifact_denied)?
+                .id
+            }
+        };
+        let user_id = input.user_id.ok_or_else(artifact_denied)?;
+        authority.require_destination(input.bear_id, Some(user_id), Some(conversation_id))?;
+        input.metadata["den_tool_output_owner"] = serde_json::to_value(ProtectedToolOutputOwner {
+            bear_id: input.bear_id,
+            user_id,
+            conversation_id,
+        })
+        .map_err(|_| artifact_denied())?;
+        // JSON body copies keep the same root marker as their enclosing artifact.
+        if let Some(content) = input
+            .content_json
+            .as_mut()
+            .filter(|value| value.is_object())
+        {
+            protection.protect_metadata(content)?;
+        }
+        return authority
+            .with_pg(pool, move |connection| {
+                Box::pin(async move { create_tool_output_artifact_on(connection, input).await })
+            })
+            .await;
+    }
+    if let Some(content) = input
+        .content_json
+        .as_ref()
+        .filter(|value| value.is_object())
+    {
+        den_core::context_dependencies::require_unrestricted_metadata(content)?;
+    }
+    let mut connection = pool.acquire().await?;
+    create_tool_output_artifact_on(&mut connection, input).await
+}
+
+async fn create_tool_output_artifact_on(
+    connection: &mut PgConnection,
+    input: ToolOutputArtifactInput,
+) -> Result<ToolOutputArtifactRecord, DenError> {
+    let mut tx = (&mut *connection).begin().await?;
     let content_bytes = input
         .content_text
         .as_ref()
@@ -108,12 +198,23 @@ pub async fn create_tool_output_artifact(
         metadata,
         content_bytes
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|err| DenError::Database(format!("insert tool output artifact: {err}")))?;
-    let durable_artifact_ref = create_durable_tool_output_citation(pool, id, &input)
-        .await
-        .ok();
+    // Registry failure must not poison the body transaction, including under an outer fence.
+    let mut citation = (&mut *tx).begin().await?;
+    let durable_artifact_ref =
+        match create_durable_tool_output_citation_on(&mut citation, id, &input).await {
+            Ok(reference) => {
+                citation.commit().await?;
+                Some(reference)
+            }
+            Err(_) => {
+                citation.rollback().await?;
+                None
+            }
+        };
+    tx.commit().await?;
     Ok(ToolOutputArtifactRecord {
         id,
         artifact_ref: format!("tool-output://{id}"),
@@ -121,13 +222,20 @@ pub async fn create_tool_output_artifact(
     })
 }
 
-async fn create_durable_tool_output_citation(
-    pool: &PgPool,
+async fn create_durable_tool_output_citation_on(
+    connection: &mut PgConnection,
     legacy_id: Uuid,
     input: &ToolOutputArtifactInput,
 ) -> Result<String, DenError> {
-    let artifact = artifacts::reserve_artifact(
-        pool,
+    let mut registry_metadata = json!({ "legacy_tool_output_id": legacy_id });
+    let dependencies = ContextDependencies::from_metadata(&input.metadata)?;
+    if !dependencies.is_empty() {
+        dependencies.attach_to_metadata(&mut registry_metadata)?;
+        registry_metadata["den_tool_output_owner"] =
+            input.metadata["den_tool_output_owner"].clone();
+    }
+    let artifact = artifacts::reserve_artifact_on(
+        connection,
         ReserveArtifactInput {
             bear_id: input.bear_id,
             created_by_user_id: input.user_id,
@@ -146,13 +254,13 @@ async fn create_durable_tool_output_citation(
                 "session_id": input.session_id,
                 "run_id": input.run_id,
             }),
-            metadata: json!({ "legacy_tool_output_id": legacy_id }),
+            metadata: registry_metadata.clone(),
             expires_at: None,
         },
     )
     .await?;
-    let artifact = artifacts::finalize_metadata_only_artifact(
-        pool,
+    let artifact = artifacts::finalize_metadata_only_artifact_on(
+        connection,
         FinalizeArtifactInput {
             artifact_ref: artifact.artifact_ref.clone(),
             bear_id: input.bear_id,
@@ -168,84 +276,30 @@ async fn create_durable_tool_output_citation(
                         .map(|content| content.to_string().len() as i64)
                 }),
             content_sha256: None,
-            metadata: json!({ "legacy_tool_output_id": legacy_id }),
+            metadata: registry_metadata.clone(),
         },
     )
     .await?;
     if let Some(conversation_id) = &input.conversation_id {
-        artifacts::attach_conversation_artifact(
-            pool,
-            AttachConversationArtifactInput {
+        artifacts::attach_artifact_on(
+            connection,
+            artifacts::AttachArtifactInput {
                 artifact_ref: artifact.artifact_ref.clone(),
                 bear_id: input.bear_id,
-                conversation_id: conversation_id.clone(),
+                target_kind: "conversation".to_string(),
+                target_id: conversation_id.clone(),
                 role: "output".to_string(),
-                metadata: json!({}),
+                metadata: if dependencies.is_empty() {
+                    json!({})
+                } else {
+                    registry_metadata
+                },
                 created_by_user_id: input.user_id,
             },
         )
         .await?;
     }
     Ok(artifact.artifact_ref)
-}
-
-pub async fn read_tool_output_artifact(
-    pool: &PgPool,
-    bear_id: Uuid,
-    session_id: &str,
-    artifact_ref: &str,
-    offset: usize,
-    limit_chars: usize,
-) -> Result<ToolOutputArtifactRead, DenError> {
-    let id = artifact_id_from_ref(artifact_ref)?;
-    let row = sqlx::query_as!(
-        ToolOutputArtifactSelectRow,
-        r"
-        SELECT id, tool_call_id, tool_name, source, content_text, content_json, metadata
-        FROM tool_output_artifacts
-        WHERE id = $1 AND bear_id = $2 AND session_id = $3
-        ",
-        id,
-        bear_id,
-        session_id
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| DenError::Database(format!("read tool output artifact: {err}")))?
-    .ok_or_else(|| {
-        DenError::NotFound("tool output artifact not found for this session".to_string())
-    })?;
-
-    let content = row
-        .content_text
-        .or_else(|| {
-            row.content_json.map(|value| {
-                serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
-            })
-        })
-        .unwrap_or_default();
-    let total_chars = content.chars().count();
-    let limit_chars = limit_chars.clamp(1, 24_000);
-    let start = offset.min(total_chars);
-    let slice = content
-        .chars()
-        .skip(start)
-        .take(limit_chars)
-        .collect::<String>();
-    let truncated = start + slice.chars().count() < total_chars;
-    Ok(ToolOutputArtifactRead {
-        id: row.id,
-        artifact_ref: format!("tool-output://{}", row.id),
-        tool_call_id: row.tool_call_id,
-        tool_name: row.tool_name,
-        source: row.source,
-        content: slice,
-        offset: start,
-        limit_chars,
-        total_chars,
-        truncated,
-        metadata: row.metadata,
-    })
 }
 
 #[cfg(test)]

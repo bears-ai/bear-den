@@ -18,6 +18,13 @@ pub enum PersonalContextMode {
     OwnerApprovedPreferredName,
 }
 
+/// Replay eligibility for an entire dependency-marked row/tool chain, never a text scrub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersonalReplayDisposition {
+    Replay,
+    OmitObsolete,
+}
+
 /// Construct only from a trusted server principal and its canonical conversation.
 /// Locators and the execution origin do not themselves establish ownership.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,9 +39,9 @@ pub struct PersonalContextSource {
 /// Every render rechecks source rights, the retained binding and the exact head state.
 #[derive(Clone)]
 pub struct PersonalContextReference {
-    pub(super) source: PersonalContextSource,
-    pub(super) binding: AuthenticatedUserEntity,
-    pub(super) expected: Option<(PersonalFactId, PersonalFactState)>,
+    pub(in crate::personal_memory) source: PersonalContextSource,
+    pub(in crate::personal_memory) binding: AuthenticatedUserEntity,
+    pub(in crate::personal_memory) expected: Option<(PersonalFactId, PersonalFactState)>,
 }
 
 impl PersonalContextReference {
@@ -42,6 +49,15 @@ impl PersonalContextReference {
     /// or evidence that the fact remains active or authorized.
     pub fn fact_id(&self) -> Option<PersonalFactId> {
         self.expected.map(|(fact_id, _)| fact_id)
+    }
+
+    /// The active snapshot's dependency locator, not evidence of current authorization.
+    /// Unlike `fact_id`, inactive retained heads do not contribute a new dependency.
+    pub fn active_fact_id(&self) -> Option<PersonalFactId> {
+        match self.expected {
+            Some((fact_id, PersonalFactState::Active)) => Some(fact_id),
+            _ => None,
+        }
     }
 }
 

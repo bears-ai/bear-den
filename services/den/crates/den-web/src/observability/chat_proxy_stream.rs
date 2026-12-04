@@ -12,7 +12,10 @@ use futures::{Future, Stream};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use den_service::conversation::persistence::{append_message, ensure_conversation_for_external_id};
+use super::native_web_chat_stream::SharedOutputProtection;
+use den_service::conversation::{
+    events::ConversationOutputProtection, persistence::ensure_conversation_for_external_id,
+};
 
 use super::metrics;
 
@@ -319,7 +322,15 @@ impl PendingConversationPersistence {
         conversation_id: &str,
         request_id: Uuid,
         interrupted: bool,
+        output_protection: ConversationOutputProtection,
     ) {
+        let authority = match output_protection.authority_for_write() {
+            Ok(authority) => authority,
+            Err(_) => {
+                tracing::warn!("Browser output persistence is not authorized");
+                return;
+            }
+        };
         let external_conversation_id = self
             .resolved_conversation_id
             .as_deref()
@@ -341,8 +352,16 @@ impl PendingConversationPersistence {
             }
         };
 
+        if authority.as_ref().is_some_and(|authority| {
+            authority
+                .require_destination(bear_id, Some(user_id), Some(canonical.id))
+                .is_err()
+        }) {
+            tracing::warn!("Browser output destination is not authorized");
+            return;
+        }
         if !self.reasoning_text.trim().is_empty() {
-            if let Err(err) = append_message(
+            if let Err(err) = output_protection.append_message(
                 pool,
                 canonical.id,
                 &den_service::conversation::message_types::ConversationMessageWrite::assistant_turn(
@@ -363,7 +382,7 @@ impl PendingConversationPersistence {
         }
 
         if !self.status_text.trim().is_empty() {
-            if let Err(err) = append_message(
+            if let Err(err) = output_protection.append_message(
                 pool,
                 canonical.id,
                 &den_service::conversation::message_types::ConversationMessageWrite::assistant_turn(
@@ -384,7 +403,7 @@ impl PendingConversationPersistence {
         }
 
         if !self.assistant_text.trim().is_empty() {
-            if let Err(err) = append_message(
+            if let Err(err) = output_protection.append_message(
                 pool,
                 canonical.id,
                 &den_service::conversation::message_types::ConversationMessageWrite::assistant_turn(
@@ -405,7 +424,7 @@ impl PendingConversationPersistence {
         }
 
         if !self.error_text.trim().is_empty() {
-            if let Err(err) = append_message(
+            if let Err(err) = output_protection.append_message(
                 pool,
                 canonical.id,
                 &den_service::conversation::message_types::ConversationMessageWrite::assistant_turn(
@@ -426,7 +445,7 @@ impl PendingConversationPersistence {
         }
 
         for event in self.workflow_events {
-            if let Err(err) = append_message(
+            if let Err(err) = output_protection.append_message(
                 pool,
                 canonical.id,
                 &den_service::conversation::message_types::ConversationMessageWrite::workflow_diagnostic(
@@ -619,6 +638,7 @@ pub struct BearChannelSseProxyStream {
     empty_terminal_error_emitted: bool,
     browser_visible_assistant_emitted: bool,
     source_lease: Option<Arc<den_service::tool_turns::ConversationTurnLease>>,
+    output_protection: Option<SharedOutputProtection>,
 }
 
 impl BearChannelSseProxyStream {
@@ -649,7 +669,13 @@ impl BearChannelSseProxyStream {
             empty_terminal_error_emitted: false,
             browser_visible_assistant_emitted: false,
             source_lease: None,
+            output_protection: None,
         }
+    }
+
+    pub(crate) fn with_output_protection(mut self, protection: SharedOutputProtection) -> Self {
+        self.output_protection = Some(protection);
+        self
     }
 
     pub(crate) fn with_source_lease(
@@ -689,6 +715,18 @@ impl BearChannelSseProxyStream {
             return;
         }
         self.flush_started = true;
+        let output_protection = match self
+            .output_protection
+            .as_ref()
+            .map(SharedOutputProtection::snapshot)
+            .transpose()
+        {
+            Ok(protection) => protection.unwrap_or_default(),
+            Err(_) => {
+                tracing::warn!("Browser output protection could not be retained");
+                return;
+            }
+        };
         let persistence = std::mem::take(&mut self.persistence);
         let pool = self.pool.clone();
         let bear_id = self.bear_id;
@@ -708,6 +746,7 @@ impl BearChannelSseProxyStream {
                     &conversation_id,
                     request_id,
                     interrupted,
+                    output_protection,
                 )
                 .await;
         }));

@@ -15,6 +15,7 @@ mod read;
 mod temporal;
 #[cfg(test)]
 mod tests;
+mod write;
 
 pub use anchors::{list_entity_anchor_head_records, list_entity_anchor_head_records_with_access};
 pub use read::{
@@ -67,17 +68,8 @@ impl BearMemoryStore {
     }
 
     pub async fn next_sequence(&self) -> Result<i64, DenError> {
-        sqlx::query("UPDATE bear_sequence SET next_sequence = next_sequence + 1 WHERE id = 1")
-            .execute(&self.pool)
-            .await
-            .map_err(|e| DenError::System(format!("bear sequence bump failed: {e}")))?;
-        let row = sqlx::query_scalar::<_, i64>(
-            "SELECT next_sequence - 1 FROM bear_sequence WHERE id = 1",
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| DenError::System(format!("bear sequence alloc failed: {e}")))?;
-        Ok(row)
+        let mut connection = self.pool.acquire().await?;
+        write::next_sequence_on(&mut connection).await
     }
 
     pub async fn append_record(
@@ -123,81 +115,23 @@ impl BearMemoryStore {
             ensure_record_exists(self, superseded).await?;
         }
 
-        let memory_id = Uuid::new_v4().to_string();
-        let sequence_no = self.next_sequence().await?;
-        let created_at = now_rfc3339()?;
-        let logical_path = logical.to_logical_path();
-        let source_kind = logical.source.map(|source| source.kind());
-        let source_id = logical.source.map(|source| source.id().to_string());
-        let hat_id = logical.hat_id.map(|id| id.to_string());
-        let bear_id = self.bear_id.to_string();
-        let scope_type = logical.scope_type.as_str();
-        let metadata_text = metadata_json.to_string();
-        sqlx::query!(
-            r"
-            INSERT INTO memory_records (
-                memory_id, bear_id, sequence_no, scope_type, scope_profile,
-                scope_source_kind, scope_source_id, scope_hat_id, kind,
-                author_profile, author_agent_id, created_at, content_text, metadata_json,
-                visibility, logical_path, work_surface_ref, valid_from, salience, supersedes_memory_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ",
-            memory_id,
-            bear_id,
-            sequence_no,
-            scope_type,
-            logical.scope_profile,
-            source_kind,
-            source_id,
-            hat_id,
+        let mut tx = self.pool.begin().await?;
+        let row = write::append_record_on(
+            &mut tx,
+            self,
+            logical,
             kind,
             author_profile,
             author_agent_id,
-            created_at,
             content_text,
-            metadata_text,
+            metadata_json,
             visibility,
-            logical_path,
-            logical.work_surface_ref,
-            created_at,
             salience,
             supersedes_memory_id,
         )
-        .execute(&self.pool)
-        .await
-        .map_err(|e| DenError::System(format!("append memory_record failed: {e}")))?;
-
-        if let Some(superseded) = supersedes_memory_id {
-            sqlx::query!(
-                "UPDATE memory_records SET invalid_at = COALESCE(invalid_at, ?) WHERE bear_id = ? AND memory_id = ?",
-                created_at,
-                bear_id,
-                superseded,
-            )
-            .execute(&self.pool)
-            .await
-            .map_err(|e| DenError::System(format!("invalidate superseded memory_record failed: {e}")))?;
-        }
-
-        let lifecycle_status = lifecycle_status(metadata_json, supersedes_memory_id, None);
-        let freshness_trend = freshness_trend(&lifecycle_status, None);
-        Ok(MemoryRecordRow {
-            memory_id,
-            sequence_no,
-            scope_type: logical.scope_type,
-            scope_profile: logical.scope_profile.clone(),
-            kind: kind.to_string(),
-            content_text: content_text.to_string(),
-            logical_path: Some(logical_path),
-            work_surface_ref: logical.work_surface_ref.clone(),
-            metadata_json: metadata_json.clone(),
-            created_at,
-            salience: salience.to_string(),
-            supersedes_memory_id: supersedes_memory_id.map(str::to_string),
-            invalid_at: None,
-            lifecycle_status,
-            freshness_trend,
-        })
+        .await?;
+        tx.commit().await?;
+        Ok(row)
     }
 }
 

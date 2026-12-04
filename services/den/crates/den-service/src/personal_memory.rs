@@ -9,6 +9,7 @@ mod context;
 mod erasure;
 mod intake;
 mod management;
+mod output;
 mod publication;
 mod review;
 #[cfg(test)]
@@ -26,8 +27,10 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 pub use context::{
+    authorize_personal_context_dependencies, authorize_personal_context_replay,
     prepare_personal_context, render_personal_context, revalidate_personal_context,
-    PersonalContextMode, PersonalContextReference, PersonalContextSource, RenderedPersonalContext,
+    revalidate_personal_context_reference, PersonalContextMode, PersonalContextReference,
+    PersonalContextSource, PersonalReplayDisposition, RenderedPersonalContext,
 };
 pub use den_memory::{
     personal_candidates::{
@@ -41,6 +44,7 @@ pub use management::{
     apply_owner_memory_action, inspect_personal_memory, OwnerMemoryAction, OwnerMemoryReceipt,
     PersonalMemoryInspection, PersonalMemoryOwner,
 };
+pub use output::{output_authorization_denied, PersonalOutputAuthority};
 pub use publication::{current_preferred_name, publish_preferred_name, retract_preferred_name};
 pub use review::review_candidate;
 

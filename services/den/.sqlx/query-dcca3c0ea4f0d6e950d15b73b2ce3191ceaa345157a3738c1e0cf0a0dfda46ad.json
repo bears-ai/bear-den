@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tool_output_artifacts a\n          SET metadata = $4, content_text = '', content_json = $4, content_bytes = 0\n          WHERE a.bear_id = $1\n            AND EXISTS (\n                SELECT 1 FROM jsonb_array_elements(\n                    CASE WHEN jsonb_typeof(a.metadata->'den_context_dependencies'->'personal_facts') = 'array'\n                         THEN a.metadata->'den_context_dependencies'->'personal_facts'\n                         ELSE '[]'::jsonb END\n                    || CASE WHEN jsonb_typeof(a.content_json->'den_context_dependencies'->'personal_facts') = 'array'\n                            THEN a.content_json->'den_context_dependencies'->'personal_facts'\n                            ELSE '[]'::jsonb END\n                ) d WHERE d->>'bear_id' = $2 AND d->>'fact_id' = ANY($3)\n            )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "TextArray",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dcca3c0ea4f0d6e950d15b73b2ce3191ceaa345157a3738c1e0cf0a0dfda46ad"
+}

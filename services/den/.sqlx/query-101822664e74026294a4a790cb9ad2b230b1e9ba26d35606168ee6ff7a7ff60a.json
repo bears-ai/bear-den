@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT m.memory_id AS \"memory_id!\", m.metadata_json AS \"metadata_json!\"\n        FROM memory_records m\n        WHERE m.bear_id = ? AND EXISTS (\n            SELECT 1 FROM json_each(\n                CASE WHEN json_valid(m.metadata_json)\n                    THEN CASE WHEN json_type(m.metadata_json,\n                        '$.den_context_dependencies.personal_facts') = 'array'\n                        THEN json_extract(m.metadata_json, '$.den_context_dependencies.personal_facts')\n                        ELSE '[]' END\n                    ELSE '[]' END\n            ) dependency\n            JOIN personal_memory_publications p\n              ON lower(CASE WHEN dependency.type = 'object'\n                  THEN json_extract(dependency.value, '$.bear_id') END) = p.bear_id\n             AND lower(CASE WHEN dependency.type = 'object'\n                  THEN json_extract(dependency.value, '$.fact_id') END) = p.memory_id\n            WHERE p.bear_id = ? AND p.person_entity_id = ? AND p.fact_type = 'preferred_name'\n              AND p.sequence_no < (SELECT next_sequence - 1 FROM bear_sequence WHERE id = 1)\n        )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "memory_id!",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "metadata_json!",
+        "ordinal": 1,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "101822664e74026294a4a790cb9ad2b230b1e9ba26d35606168ee6ff7a7ff60a"
+}

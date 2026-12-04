@@ -472,6 +472,7 @@ fn assert_model_projection(result: &RepositoryHeadResult) {
         max_tokens: None,
         thinking_effort: None,
         telemetry: None,
+        send_policy: Default::default(),
     };
     assert!(!request.to_body().to_string().contains(TOKEN));
     let compacted = compact_json_tool_result(serde_json::to_value(result).unwrap());

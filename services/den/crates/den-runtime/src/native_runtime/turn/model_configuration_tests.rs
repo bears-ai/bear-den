@@ -145,6 +145,12 @@ async fn same_model_effort_edits_require_a_fresh_native_turn(pool: PgPool) {
         let mut stream = run_agent_step_stream(&llm, &fresh, Some(step_context(&pool, &fresh)))
             .await
             .unwrap();
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap(),
+            RuntimeStreamEvent::ContextDependencies { session_key, dependencies }
+                if session_key.as_str() == fresh.session_key
+                    && dependencies == fresh.context_dependencies
+        ));
         let RuntimeStreamEvent::Semantic(RuntimeSemanticEvent::RunProgress {
             detail: Some(detail),
             ..

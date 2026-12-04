@@ -7,7 +7,10 @@ use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
 
 use crate::{
     migrate::MEMORY_LINKS_VIEW_SQL,
-    personal_facts::{GENERIC_MEMORY_RECORDS_VIEW_SQL, LEGACY_GENERIC_MEMORY_RECORDS_VIEW_SQL},
+    personal_facts::{
+        GENERIC_MEMORY_RECORDS_VIEW_SQL, LEGACY_GENERIC_MEMORY_RECORDS_VIEW_SQL,
+        V6_GENERIC_MEMORY_RECORDS_VIEW_SQL,
+    },
 };
 
 /// Reject executable imported schema before initialization, migration, or quarantine writes.
@@ -100,13 +103,15 @@ async fn inspect_schema(connection: &mut SqliteConnection) -> Result<(), DenErro
 }
 
 fn canonical_view_definition(name: &str, definition: &str) -> bool {
-    // Older canonical bundles are safe to inspect read-only. Store migration replaces the
-    // legacy generic view before returning a usable store; arbitrary imported views still fail.
+    // Keep v1–v6 imports: no generic view, the v4/v5 definition, or the v6 erasure guard.
+    // These are safe to inspect read-only; migration installs the v7 derived-note guard before
+    // returning a usable store. Arbitrary imported views still fail.
     let expected: &[&str] = match name {
         "memory_links" => &[MEMORY_LINKS_VIEW_SQL],
         "generic_memory_records" => &[
             GENERIC_MEMORY_RECORDS_VIEW_SQL,
             LEGACY_GENERIC_MEMORY_RECORDS_VIEW_SQL,
+            V6_GENERIC_MEMORY_RECORDS_VIEW_SQL,
         ],
         _ => &[],
     };

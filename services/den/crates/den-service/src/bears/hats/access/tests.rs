@@ -223,6 +223,23 @@ async fn acp_web_grant_is_atomic_and_derived_from_the_admin_owned_conversation(p
             .await
             .unwrap()
     );
+    let nested_url = "https://rollback.example.org/docs";
+    let host = HttpsHost::from_https_url(nested_url).unwrap();
+    let mut outer = pool.begin().await.unwrap();
+    assert_eq!(
+        grant_web_fetch_host_for_own_conversation_on(
+            &mut outer, bear_id, own.id, admin, &host, true
+        )
+        .await
+        .unwrap(),
+        hat.id
+    );
+    outer.rollback().await.unwrap();
+    assert!(
+        !has_web_fetch_grants_for_own_conversation(&pool, bear_id, own.id, admin, nested_url)
+            .await
+            .unwrap()
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

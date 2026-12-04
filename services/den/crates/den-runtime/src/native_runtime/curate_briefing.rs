@@ -59,6 +59,7 @@ fn briefing_request(input: BriefingRequestInput<'_>) -> Result<ChatCompletionReq
         tool_choice: None,
         temperature: None,
         max_tokens: Some(MAX_OUTPUT_TOKENS),
+        send_policy: Default::default(),
         thinking_effort: input.thinking_effort,
         telemetry: Some(LlmRequestTelemetry {
             bear_id: Some(input.bear_id.to_string()),

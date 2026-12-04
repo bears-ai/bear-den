@@ -342,6 +342,9 @@ impl LazyAgentStepStream {
         let session = ctx.session_store.get(&session_key).ok_or_else(|| {
             DenError::System("agent loop session not found for overflow recovery".into())
         })?;
+        if super::personal_recall::bypass_compaction(&session) {
+            return Err(original_error);
+        }
         if session.overflow_retry_attempted {
             return Err(overflow_recovery_failure(
                 original_error,
@@ -384,9 +387,15 @@ impl LazyAgentStepStream {
             ));
         }
 
+        let (retry_messages, _) = super::personal_recall::request_messages(
+            &session,
+            repair_tool_call_message_chain(new_messages),
+        )
+        .await?;
         let retry_request = ChatCompletionRequest {
             model: request.model.clone(),
-            messages: repair_tool_call_message_chain(new_messages),
+            messages: retry_messages,
+            send_policy: super::personal_recall::send_policy(&session),
             tools: request.tools,
             stream: request.stream,
             tool_choice: request.tool_choice,
@@ -788,6 +797,7 @@ fn primary_request_for_session(
         max_tokens: None,
         thinking_effort,
         telemetry: Some(session.llm_telemetry()),
+        send_policy: super::personal_recall::send_policy(session),
     }
 }
 
@@ -823,6 +833,25 @@ pub async fn run_agent_step_stream(
         None
     };
     let mut session = session.clone();
+    if let Some(recall) = session.personal_recall.as_ref() {
+        session
+            .context_dependencies
+            .union_from(recall.dependencies());
+        session.personal_recall = Some(recall.with_dependencies(&session.context_dependencies));
+    }
+    if let Some(context) = overflow.as_ref() {
+        context
+            .session_store
+            .update(&session.session_key, |stored| {
+                stored
+                    .context_dependencies
+                    .union_from(&session.context_dependencies);
+                stored.personal_recall = stored
+                    .personal_recall
+                    .as_ref()
+                    .map(|recall| recall.with_dependencies(&stored.context_dependencies));
+            });
+    }
     if let (Some(primary), Some(context)) = (primary.as_ref(), overflow.as_ref()) {
         let capabilities = den_service::bears::model_configurations::validate_model_configuration(
             &context.pool,
@@ -891,7 +920,11 @@ pub async fn run_agent_step_stream(
     });
     let (request, budget, context_budget_evaluation) = loop {
         let tools = tools_with_checkpoint_tool(&session);
-        let request = primary_request_for_session(&session, &request_profile, messages, tools);
+        let (request_messages, personal_chars) =
+            super::personal_recall::request_messages(&session, messages).await?;
+        session.budget_components.personal_context_chars = personal_chars;
+        let request =
+            primary_request_for_session(&session, &request_profile, request_messages, tools);
         let budget = estimate_context_budget(
             &request,
             &session.budget_components,
@@ -934,14 +967,16 @@ pub async fn run_agent_step_stream(
                 }
             }
         }
-        if overflow.as_ref().is_none_or(|overflow| {
-            !should_try_preflight_context_compaction(
-                context_budget_evaluation.stop_reason.is_some(),
-                recovered_from_preflight_context_budget,
-                session.overflow_retry_attempted,
-                &overflow.config.compaction_mode,
-            )
-        }) {
+        if super::personal_recall::bypass_compaction(&session)
+            || overflow.as_ref().is_none_or(|overflow| {
+                !should_try_preflight_context_compaction(
+                    context_budget_evaluation.stop_reason.is_some(),
+                    recovered_from_preflight_context_budget,
+                    session.overflow_retry_attempted,
+                    &overflow.config.compaction_mode,
+                )
+            })
+        {
             break (request, budget, context_budget_evaluation);
         }
         let Some(overflow) = overflow.as_ref() else {
@@ -1110,6 +1145,10 @@ pub async fn run_agent_step_stream(
         .try_flatten(),
     ) as RuntimeEventStream;
     let prefix_events = [
+        Some(RuntimeStreamEvent::ContextDependencies {
+            session_key: den_core::ids::AgentLoopSessionKey::new(session.session_key.clone()),
+            dependencies: session.context_dependencies.clone(),
+        }),
         Some(model_progress),
         Some(resolved_control_progress_event(&session.agent_loop_control)),
         context_budget_pressure_event,

@@ -1,9 +1,13 @@
-use super::super::portable_models::{self as portable, PortableModelConfiguration};
+use super::super::{
+    bundle_io::preview_bear_bundle,
+    portable_models::{self as portable, PortableModelConfiguration},
+};
 use super::*;
 use den_core::{
     ids::{HatId, ModelConfigurationId},
     ThinkingEffort,
 };
+use std::io::Cursor;
 
 fn configuration() -> PortableModelConfiguration {
     PortableModelConfiguration {
@@ -245,7 +249,7 @@ async fn bundle_import_rejects_destination_catalog_errors_before_setup() {
 }
 
 #[test]
-fn backup_ui_describes_v6_bundle_model_references_and_fresh_authorization() {
+fn backup_ui_describes_v7_bundle_model_references_and_fresh_authorization() {
     let mut env = minijinja::Environment::new();
     env.add_template("bear/_manage.html", "{% block manage %}{% endblock %}")
         .unwrap();
@@ -264,7 +268,8 @@ fn backup_ui_describes_v6_bundle_model_references_and_fresh_authorization() {
             reconnection_intent => Vec::<portable_hats::ReconnectionIntent>::new(),
         })
         .unwrap();
-    assert!(page.contains(".bear v6 bundle"));
+    assert!(page.contains(".bear v7 bundle"));
+    assert!(page.contains("v7-capable reader"));
     assert!(page.contains("Named model configurations, Bear default and hat overrides"));
     assert!(page.contains("remapped IDs, validated against the destination catalog"));
     assert!(page.contains("No — re-authorize on the destination"));
@@ -277,10 +282,17 @@ fn legacy_manifest(version: u32) -> String {
 
 #[test]
 fn old_bundles_still_read_and_new_bundles_preserve_named_configurations() {
-    for version in [1, 2, 3, 4, 5] {
+    for version in 1..=6 {
         let bytes =
             build_bear_bundle(&legacy_manifest(version), b"nonempty sqlite fixture").unwrap();
         let (manifest, _) = read_bear_bundle(&bytes).unwrap();
+        assert_eq!(manifest.version, version);
+        assert_eq!(
+            preview_bear_bundle(Cursor::new(bytes.as_slice()))
+                .unwrap()
+                .version,
+            version
+        );
         assert!(manifest.model_configurations.is_none());
         assert!(manifest.default_model_configuration_id.is_none());
         assert_eq!(manifest.bear.default_model.as_deref(), Some("test/legacy"));

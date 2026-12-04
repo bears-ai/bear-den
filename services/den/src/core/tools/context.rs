@@ -48,13 +48,14 @@ use crate::{
     errors::DenError,
 };
 use den_memory::MemoryStoreManager;
-use den_service::bears::RuntimeContextLabel;
+use den_service::{bears::RuntimeContextLabel, personal_memory::PersonalOutputAuthority};
 
 /// The composition root binding every Den tool capability to the runtime.
 pub(crate) struct DenToolContext<'a> {
     pub(crate) pool: &'a PgPool,
     pub(crate) config: &'a Config,
     pub(crate) stores: &'a MemoryStoreManager,
+    memory_authority: Option<PersonalOutputAuthority>,
     #[cfg(test)]
     repository_test_adapter: Option<&'a den_repository::test_util::LoopbackRepository>,
 }
@@ -69,9 +70,19 @@ impl<'a> DenToolContext<'a> {
             pool,
             config,
             stores,
+            memory_authority: None,
             #[cfg(test)]
             repository_test_adapter: None,
         }
+    }
+
+    /// Populated only by trusted process-local runtime dispatch, never invocation JSON.
+    pub(crate) fn with_memory_authority(
+        mut self,
+        authority: Option<PersonalOutputAuthority>,
+    ) -> Self {
+        self.memory_authority = authority;
+        self
     }
 
     #[cfg(test)]
@@ -95,6 +106,7 @@ impl<'a> DenToolContext<'a> {
 
     fn memory(&self) -> DenRoleMemoryStore<'a> {
         DenRoleMemoryStore::new(self.pool, self.config, self.stores)
+            .with_memory_authority(self.memory_authority.clone())
     }
 
     fn prompt(&self) -> DenPromptMemoryStore<'a> {
@@ -462,6 +474,7 @@ impl SourceAuthorizer for DenToolContext<'_> {
                 client_session_id: &context.session_id,
                 work_run_id: context.work_run_id,
                 context_dependencies: &Default::default(),
+                personal_recall: None,
             },
         )
         .await?;

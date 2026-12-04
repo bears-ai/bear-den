@@ -4,10 +4,12 @@
 //! access-gated records; authenticated-user audiences additionally require a verified
 //! binding. Rule history remains protective even after the last active rule is withdrawn.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fmt};
 
-use den_core::ids::{BearId, UserId};
+#[cfg(test)]
+use den_core::ids::UserId;
 use den_core::DenError;
+use den_core::{context_dependencies::ContextDependencies, ids::BearId};
 
 use super::authenticated_user::{
     user_entity_authority, AuthenticatedUserEntity, UserEntityAuthority,
@@ -29,12 +31,15 @@ pub struct AccessContext {
     authenticated_user: Option<VerifiedAudience>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct VerifiedAudience {
-    bear_id: BearId,
-    user_id: UserId,
-    entity_id: String,
-    authority_generation: i64,
+    binding: AuthenticatedUserEntity,
+}
+
+impl fmt::Debug for VerifiedAudience {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("VerifiedAudience([redacted])")
+    }
 }
 
 impl AccessContext {
@@ -51,10 +56,7 @@ impl AccessContext {
             audience: BTreeSet::from([binding.entity_id().to_string()]),
             confinement: BTreeSet::new(),
             authenticated_user: Some(VerifiedAudience {
-                bear_id: binding.bear_id(),
-                user_id: binding.user_id(),
-                entity_id: binding.entity_id().to_string(),
-                authority_generation: binding.authority_generation,
+                binding: binding.clone(),
             }),
         }
     }
@@ -114,6 +116,14 @@ pub async fn record_visible(
     if protection.erased_source {
         return Ok(false);
     }
+    if let Some(metadata) = protection.context_dependencies_json.as_deref() {
+        let Some(verified) = ctx.authenticated_user.as_ref() else {
+            return Ok(false);
+        };
+        if !current_derived_dependencies(store, verified, metadata).await? {
+            return Ok(false);
+        }
+    }
     if protection.personal_publication {
         let Some(publication) =
             crate::personal_facts::publication_access(store, src_memory_id).await?
@@ -124,7 +134,7 @@ pub async fn record_visible(
             || ctx
                 .authenticated_user
                 .as_ref()
-                .is_none_or(|verified| verified.entity_id != publication.person_entity_id)
+                .is_none_or(|verified| verified.binding.entity_id() != publication.person_entity_id)
         {
             return Ok(false);
         }
@@ -137,7 +147,7 @@ pub async fn record_visible(
         return Ok(false);
     }
     if let Some(verified) = &ctx.authenticated_user {
-        if verified.bear_id != BearId::from(store.bear_id()) {
+        if verified.binding.bear_id() != BearId::from(store.bear_id()) {
             return Ok(false);
         }
         if !current_verified_binding(store, verified).await? {
@@ -182,7 +192,8 @@ pub async fn record_visible(
             Some(UserEntityAuthority::Quarantined) => return Ok(false),
             Some(UserEntityAuthority::Active(user_id)) => {
                 Some(ctx.authenticated_user.as_ref().is_some_and(|verified| {
-                    verified.user_id == user_id && verified.entity_id == target.entity_id
+                    verified.binding.user_id() == user_id
+                        && verified.binding.entity_id() == target.entity_id
                 }))
             }
             None => None,
@@ -211,6 +222,45 @@ pub async fn record_visible(
 struct RecordProtection {
     erased_source: bool,
     personal_publication: bool,
+    context_dependencies_json: Option<String>,
+}
+
+async fn current_derived_dependencies(
+    store: &BearMemoryStore,
+    verified: &VerifiedAudience,
+    metadata: &str,
+) -> Result<bool, DenError> {
+    let Ok(metadata) = serde_json::from_str(metadata) else {
+        return Ok(false);
+    };
+    let Ok(dependencies) = ContextDependencies::from_metadata(&metadata) else {
+        return Ok(false);
+    };
+    // A declaration is protective even when empty: no owner can be inferred from it.
+    if dependencies.is_empty() {
+        return Ok(false);
+    }
+    let checked = async {
+        let expected =
+            crate::personal_facts::current_preferred_name_version(store, &verified.binding).await?;
+        let mut tx = store.pool().begin().await?;
+        crate::personal_facts::require_current_context_dependencies_on(
+            &mut tx,
+            store,
+            &verified.binding,
+            expected,
+            &dependencies,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, DenError>(())
+    }
+    .await;
+    match checked {
+        Ok(()) => Ok(true),
+        Err(DenError::Authorization(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Body-free classification by exact Bear/source IDs and the immutable erasure boundary.
@@ -234,8 +284,18 @@ async fn record_protection(
         EXISTS (
             SELECT 1 FROM personal_memory_publications p
             WHERE p.bear_id = ? AND p.memory_id = ?
-        ) AS "personal_publication!: bool"
+        ) AS "personal_publication!: bool",
+        (SELECT CASE WHEN json_valid(r.metadata_json)
+            THEN CASE WHEN json_type(r.metadata_json, '$.den_context_dependencies') IS NULL
+                THEN NULL
+                ELSE json_object('den_context_dependencies',
+                    json_extract(r.metadata_json, '$.den_context_dependencies')) END
+            ELSE '{"den_context_dependencies":null}' END
+         FROM memory_records r WHERE r.bear_id = ? AND r.memory_id = ?
+        ) AS "context_dependencies_json?: String"
         "#,
+        bear_id,
+        memory_id,
         bear_id,
         memory_id,
         bear_id,
@@ -250,8 +310,9 @@ async fn current_verified_binding(
     verified: &VerifiedAudience,
 ) -> Result<bool, DenError> {
     let bear_id = store.bear_id().to_string();
-    let user_id = verified.user_id.get();
-    let canonical_ref = format!("den:user:{}", verified.user_id);
+    let user_id = verified.binding.user_id().get();
+    let entity_id = verified.binding.entity_id();
+    let canonical_ref = format!("den:user:{}", verified.binding.user_id());
     Ok(sqlx::query_scalar!(
         r#"
         SELECT EXISTS (
@@ -266,9 +327,9 @@ async fn current_verified_binding(
         ) AS "matches!: bool"
         "#,
         bear_id,
-        verified.entity_id,
+        entity_id,
         user_id,
-        verified.authority_generation,
+        verified.binding.authority_generation,
         canonical_ref,
     )
     .fetch_one(store.pool())

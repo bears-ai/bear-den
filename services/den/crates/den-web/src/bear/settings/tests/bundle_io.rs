@@ -72,16 +72,27 @@ fn manifest_preview_does_not_inflate_sqlite_or_claim_its_crc_was_validated() {
 }
 
 #[test]
-fn erasure_exports_require_v6_and_future_formats_fail_closed() {
-    assert_eq!(BEAR_BUNDLE_VERSION, 6);
+fn protected_derived_note_exports_require_v7_and_unsupported_formats_fail_closed() {
+    assert_eq!(BEAR_BUNDLE_VERSION, 7);
+    // A v6 reader handles erasure but would rebuild the generic view without the derived guard.
+    assert!(!(1..=6).contains(&BEAR_BUNDLE_VERSION));
     let bytes = preview_fixture();
     let (mut manifest, memory) = read_bear_bundle(&bytes).unwrap();
     manifest.version = BEAR_BUNDLE_VERSION;
     let current = build_bear_bundle(&serde_yml::to_string(&manifest).unwrap(), &memory).unwrap();
-    assert_eq!(read_bear_bundle(&current).unwrap().0.version, 6);
-    manifest.version += 1;
-    let future = build_bear_bundle(&serde_yml::to_string(&manifest).unwrap(), &memory).unwrap();
-    assert!(read_bear_bundle(&future).is_err());
+    assert_eq!(read_bear_bundle(&current).unwrap().0.version, 7);
+    assert_eq!(
+        preview_bear_bundle(Cursor::new(current.as_slice()))
+            .unwrap()
+            .version,
+        7
+    );
+    for unsupported in [0, BEAR_BUNDLE_VERSION + 1] {
+        manifest.version = unsupported;
+        let bytes = build_bear_bundle(&serde_yml::to_string(&manifest).unwrap(), &memory).unwrap();
+        assert!(read_bear_bundle(&bytes).is_err());
+        assert!(preview_bear_bundle(Cursor::new(bytes.as_slice())).is_err());
+    }
 }
 
 #[test]

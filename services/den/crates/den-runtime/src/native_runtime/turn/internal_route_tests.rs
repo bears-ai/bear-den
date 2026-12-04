@@ -70,6 +70,8 @@ impl StoredInternalSession {
             run_id: Some(run_id),
             technical_budget_recovery_start_payload: None,
             context_dependencies: Default::default(),
+            personal_recall: None,
+            protected_history: false,
             messages: vec![
                 ChatMessage {
                     role: "user".into(),

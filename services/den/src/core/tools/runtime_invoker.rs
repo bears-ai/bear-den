@@ -9,16 +9,20 @@ use den_core::tools::{
     descriptor::builtin_den_tool_descriptor_for_provider_name,
 };
 use den_core::{
-    ids::{BearId, UserId},
+    ids::{AgentLoopSessionKey, BearId, UserId},
     DenError, EffectivePolicy, TurnExecutionOrigin,
 };
 use den_runtime::native_runtime::{RuntimeToolInvocation, RuntimeToolInvoker};
 use den_service::{
-    bears::hats::memory_binding, conversation::viewer::require_ordinary_tool_source, DenState,
+    bears::hats::memory_binding, conversation::viewer::require_ordinary_tool_source,
+    personal_memory::PersonalOutputAuthority, DenState,
 };
 use sqlx::PgPool;
 
-use crate::core::tools::{context::DenToolContext, session::invoke_den_tool_for_origin};
+use crate::core::tools::{
+    context::DenToolContext,
+    session::{invoke_den_tool_for_origin, invoke_den_tool_for_origin_with_memory_authority},
+};
 use crate::errors::CustomError;
 
 pub struct DenRuntimeToolInvoker {
@@ -129,6 +133,22 @@ async fn require_live_work_tool_source(
     Ok(())
 }
 
+fn resolve_memory_authority(
+    session_key: Option<&AgentLoopSessionKey>,
+    context: &DenToolInvocationContext,
+    origin: TurnExecutionOrigin,
+) -> Result<Option<PersonalOutputAuthority>, DenError> {
+    match session_key {
+        Some(key) => den_runtime::native_runtime::personal_memory_authority_for_session(
+            key,
+            context.bear_id,
+            context.user_id,
+            origin,
+        ),
+        None => Ok(None),
+    }
+}
+
 #[cfg(test)]
 #[path = "runtime_invoker/tests.rs"]
 mod tests;
@@ -136,6 +156,24 @@ mod tests;
 #[async_trait]
 impl RuntimeToolInvoker for DenRuntimeToolInvoker {
     async fn invoke(&self, invocation: RuntimeToolInvocation) -> Result<Value, DenError> {
+        self.invoke_in_session(None, invocation).await
+    }
+
+    async fn invoke_for_session(
+        &self,
+        session_key: AgentLoopSessionKey,
+        invocation: RuntimeToolInvocation,
+    ) -> Result<Value, DenError> {
+        self.invoke_in_session(Some(session_key), invocation).await
+    }
+}
+
+impl DenRuntimeToolInvoker {
+    async fn invoke_in_session(
+        &self,
+        session_key: Option<AgentLoopSessionKey>,
+        invocation: RuntimeToolInvocation,
+    ) -> Result<Value, DenError> {
         let RuntimeToolInvocation {
             tool_name,
             arguments,
@@ -236,7 +274,8 @@ impl RuntimeToolInvoker for DenRuntimeToolInvoker {
             });
         }
 
-        invoke_den_tool_for_origin(
+        let memory_authority = resolve_memory_authority(session_key.as_ref(), &context, origin)?;
+        invoke_den_tool_for_origin_with_memory_authority(
             &self.state.sqlx_pool,
             self.state.config.as_ref(),
             &self.state.memory_stores,
@@ -245,6 +284,7 @@ impl RuntimeToolInvoker for DenRuntimeToolInvoker {
             context,
             origin,
             effective_policy.governance,
+            memory_authority,
         )
         .await
         .map_err(CustomError::into_den)

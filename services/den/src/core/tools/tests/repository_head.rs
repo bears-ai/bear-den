@@ -20,7 +20,7 @@ use den_service::{
     conversation::{
         events::{
             self, CanonicalConversationRecord, CanonicalToolRequestRecord,
-            CanonicalToolResultRecord, ConversationEventProvenance, ConversationPersistenceContext,
+            CanonicalToolResultRecord, ConversationEventProvenance,
         },
         persistence,
     },
@@ -161,16 +161,16 @@ async fn routed_operation_persists_only_closed_outputs_and_next_request_has_no_c
     )
     .await?;
     assert_eq!(bad_args, json!({"error":{"code":"invalid_arguments"}}));
-    let persisted = ConversationPersistenceContext {
-        pool: pool.clone(),
-        bear_id: bear.as_uuid(),
-        user_id: Some(actor.get()),
-        external_conversation_id: context.conversation_id.clone(),
-        source_session_id: Some(context.session_id.clone()),
-        request_id: Some("repository-request".into()),
-        persistence_scope_id: "repository-test".into(),
-        skip_persistence: false,
-    };
+    let persisted = events::canonical_persistence_context(
+        pool.clone(),
+        bear.as_uuid(),
+        Some(actor.get()),
+        context.conversation_id.clone(),
+        Some(context.session_id.clone()),
+        Some("repository-request".into()),
+        "repository-test".into(),
+        false,
+    );
     let provenance = ConversationEventProvenance::client_session(&context.session_id);
     events::persist_canonical_conversation_record(
         &persisted,
@@ -246,6 +246,7 @@ async fn routed_operation_persists_only_closed_outputs_and_next_request_has_no_c
         max_tokens: None,
         thinking_effort: None,
         telemetry: None,
+        send_policy: Default::default(),
     };
     for body in [request.to_body(), request.to_responses_body()] {
         let body = body.to_string();

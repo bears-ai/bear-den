@@ -13,8 +13,14 @@ use crate::conversation_message_types::{
 
 use super::{
     dependencies::ContextDependencies,
-    persistence::{append_message, ensure_conversation_for_external_id, list_messages_page},
+    persistence::{ensure_conversation_for_external_id, list_messages_page},
 };
+
+mod output_protection;
+use crate::personal_memory::PersonalOutputAuthority;
+pub use output_protection::ConversationOutputProtection;
+
+use super::persistence::AppendedConversationMessage;
 use den_core::conversation_ids::is_acp_history_target;
 
 pub fn canonical_persistence_enabled_for_conversation(external_conversation_id: &str) -> bool {
@@ -31,10 +37,46 @@ pub struct ConversationPersistenceContext {
     pub request_id: Option<String>,
     pub persistence_scope_id: String,
     pub skip_persistence: bool,
+    pub output_protection: ConversationOutputProtection,
     _turn_lease: Option<std::sync::Arc<crate::tool_turns::ConversationTurnLease>>,
 }
 
 impl ConversationPersistenceContext {
+    pub fn with_context_dependencies(mut self, dependencies: &ContextDependencies) -> Self {
+        self.output_protection = self
+            .output_protection
+            .with_context_dependencies(dependencies);
+        self
+    }
+
+    pub fn with_personal_output_authority(
+        mut self,
+        authority: Option<PersonalOutputAuthority>,
+    ) -> Self {
+        self.output_protection = self
+            .output_protection
+            .with_personal_output_authority(authority);
+        self
+    }
+
+    pub fn with_output_protection(mut self, protection: ConversationOutputProtection) -> Self {
+        self.output_protection = protection;
+        self
+    }
+
+    async fn append_output(
+        &self,
+        conversation_id: Uuid,
+        write: &ConversationMessageWrite,
+    ) -> Result<AppendedConversationMessage, DenError> {
+        if let Some(authority) = self.output_protection.authority_for_write()? {
+            authority.require_destination(self.bear_id, self.user_id, Some(conversation_id))?;
+        }
+        self.output_protection
+            .append_message(&self.pool, conversation_id, write)
+            .await
+    }
+
     /// Detached transcript writes remain part of their originating turn until
     /// their final database operation has completed, even after controller exit.
     pub fn with_turn_lease(
@@ -639,6 +681,12 @@ pub async fn persist_canonical_conversation_record_with_id(
     {
         return Ok(None);
     }
+    let source_event_id = canonical_record_source_event_id(record);
+    let mut write = record.to_write(source_event_id.clone());
+    context
+        .output_protection
+        .protect_metadata(&mut write.content_json)?;
+    let protected = !ContextDependencies::from_metadata(&write.content_json)?.is_empty();
     let canonical = ensure_conversation_for_external_id(
         &context.pool,
         context.bear_id,
@@ -648,14 +696,13 @@ pub async fn persist_canonical_conversation_record_with_id(
         None,
     )
     .await?;
-    let source_event_id = canonical_record_source_event_id(record);
-    if source_event_id.is_none()
+    if !protected
+        && source_event_id.is_none()
         && canonical_record_already_persisted(context, canonical.id, record).await?
     {
         return Ok(None);
     }
-    let write = record.to_write(source_event_id);
-    let appended = append_message(&context.pool, canonical.id, &write).await?;
+    let appended = context.append_output(canonical.id, &write).await?;
     Ok(Some(appended.id))
 }
 
@@ -663,30 +710,9 @@ pub async fn persist_canonical_conversation_record(
     context: &ConversationPersistenceContext,
     record: &CanonicalConversationRecord,
 ) -> Result<(), DenError> {
-    if context.skip_persistence {
-        return Ok(());
-    }
-    if !canonical_persistence_enabled_for_conversation(&context.external_conversation_id) {
-        return Ok(());
-    }
-    let canonical = ensure_conversation_for_external_id(
-        &context.pool,
-        context.bear_id,
-        context.user_id,
-        &context.external_conversation_id,
-        context.source_session_id.as_deref(),
-        None,
-    )
-    .await?;
-    let source_event_id = canonical_record_source_event_id(record);
-    if source_event_id.is_none()
-        && canonical_record_already_persisted(context, canonical.id, record).await?
-    {
-        return Ok(());
-    }
-    let write = record.to_write(source_event_id);
-    append_message(&context.pool, canonical.id, &write).await?;
-    Ok(())
+    persist_canonical_conversation_record_with_id(context, record)
+        .await
+        .map(|_| ())
 }
 
 pub fn canonical_persistence_context(
@@ -708,6 +734,7 @@ pub fn canonical_persistence_context(
         request_id,
         persistence_scope_id,
         skip_persistence,
+        output_protection: ConversationOutputProtection::default(),
         _turn_lease: None,
     }
 }

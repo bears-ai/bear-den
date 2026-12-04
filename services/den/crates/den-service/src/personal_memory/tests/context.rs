@@ -18,6 +18,10 @@ use uuid::Uuid;
 
 #[path = "context_freshness.rs"]
 mod freshness;
+#[path = "context_release.rs"]
+mod release;
+#[path = "context_replay.rs"]
+mod replay;
 
 const ALICE_NAME: &str = "AliceContextSentinel-7C92";
 const BOB_NAME: &str = "BobContextSentinel-4A18";

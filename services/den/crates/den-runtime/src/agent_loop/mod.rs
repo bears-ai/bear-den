@@ -11,6 +11,8 @@ mod key_memory_projection;
 mod key_memory_projection_tests;
 mod overflow_retry;
 mod pending_tools;
+mod personal_recall;
+pub use personal_recall::RuntimePersonalRecall;
 mod policy;
 mod recall_scope;
 mod runtime_context;
@@ -43,7 +45,7 @@ pub use assembler::{
     assemble_native_turn_messages_for_bear, projected_memory_session_diagnostic,
     recalled_memory_session_diagnostic, AssembleTurnContext, AssembledNativeTurn,
 };
-pub(crate) use assembler::{assemble_native_turn_with_input, CurrentInputPersistence};
+pub(crate) use assembler::{assemble_native_turn_with_personal_recall, CurrentInputPersistence};
 pub use budget::{
     classify_tool_budget_class, evaluate_turn_budget, evaluate_turn_context_budget, tool_signature,
     tool_signature_from_call, PostMutationVerificationWindow, ToolBudgetClass,

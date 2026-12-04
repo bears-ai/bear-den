@@ -8,6 +8,7 @@ use den_protocol::{RuntimeEventStream, RuntimeSemanticEvent, RuntimeStreamEvent}
 use den_service::bears::prompt_fragments::{
     render_turn_fragment, repository_prompt_fragment_registry,
 };
+use den_service::conversation::events::ConversationOutputProtection;
 use futures::{stream, Stream, StreamExt};
 use tokio::time::{sleep, Duration};
 use tokio_util::sync::CancellationToken;
@@ -48,7 +49,10 @@ use crate::{
     llm::{ChatMessage, ChatToolCall, LlmClient},
     native_runtime::is_task_definition_or_delegation_tool_provider_name,
     runtime_compaction::enqueue_compaction_after_turn,
-    tool_output_artifacts::{create_tool_output_artifact, ToolOutputArtifactInput},
+    tool_output_artifacts::{
+        create_tool_output_artifact_with_output_protection, ToolOutputArtifactInput,
+        ToolOutputArtifactRead,
+    },
     turn_state::TaskFocusLoopDetection,
 };
 use den_core::tools::{
@@ -74,7 +78,7 @@ use den_docket::TaskListProjection;
 
 use super::transcript::{
     persist_native_assistant_output_with_id, spawn_persist_abandoned_native_tool_results,
-    spawn_persist_native_agent_step,
+    spawn_persist_native_agent_step, spawn_persist_native_tool_result,
 };
 use super::{session_store::AgentLoopSession, ObjectiveOrientation, OrientationTaskRef};
 
@@ -369,11 +373,15 @@ async fn tool_output_read_result(
     session_id: &str,
     origin: TurnExecutionOrigin,
     args: serde_json::Value,
+    output_protection: &ConversationOutputProtection,
 ) -> Result<serde_json::Value, DenError> {
     require_tool_output_read_origin(origin)?;
     let user_id = user_id.ok_or_else(|| {
         DenError::Authorization("tool output read requires an authenticated human".into())
     })?;
+    if let Some(authority) = output_protection.authority_for_write()? {
+        authority.require_destination(bear_id, Some(user_id), None)?;
+    }
     den_service::conversation::viewer::require_ordinary_tool_source(
         pool,
         den_core::ids::BearId::new(bear_id),
@@ -396,15 +404,38 @@ async fn tool_output_read_result(
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(12_000)
         .clamp(1, 24_000) as usize;
-    let read = crate::tool_output_artifacts::read_tool_output_artifact(
+    let read = crate::tool_output_artifacts::read_tool_output_artifact_with_output_protection(
         pool,
         bear_id,
         session_id,
         artifact_ref,
         offset,
         limit_chars,
+        output_protection,
     )
     .await?;
+    model_tool_output_read(read, output_protection)
+}
+
+fn model_tool_output_read(
+    mut read: ToolOutputArtifactRead,
+    output_protection: &ConversationOutputProtection,
+) -> Result<serde_json::Value, DenError> {
+    let dependencies =
+        den_core::context_dependencies::ContextDependencies::from_metadata(&read.metadata)?;
+    let known = output_protection.effective_dependencies()?;
+    let mut union = known.clone();
+    union.union_from(&dependencies);
+    if union != known {
+        return Err(DenError::Authorization(
+            "Tool output adds dependencies outside this request's protected context.".into(),
+        ));
+    }
+    // These are storage/authority fields, never model-facing tool result fields.
+    if let Some(metadata) = read.metadata.as_object_mut() {
+        metadata.remove("den_context_dependencies");
+        metadata.remove("den_tool_output_owner");
+    }
     Ok(serde_json::json!({
         "artifact_ref": read.artifact_ref,
         "tool_call_id": read.tool_call_id,
@@ -424,6 +455,7 @@ pub struct SessionTrackingStream {
     session_key: String,
     store: AgentLoopSessionStore,
     assistant_text: String,
+    output_protection: ConversationOutputProtection,
     tool_calls: HashMap<String, (String, String)>,
     pool: sqlx::PgPool,
     bear_id: uuid::Uuid,
@@ -485,6 +517,13 @@ impl SessionTrackingStream {
             session_key: session.session_key.clone(),
             store,
             assistant_text: String::new(),
+            output_protection: ConversationOutputProtection::new(
+                session.context_dependencies.clone(),
+                session
+                    .personal_recall
+                    .as_ref()
+                    .and_then(|recall| recall.output_authority()),
+            ),
             tool_calls: HashMap::new(),
             pool,
             bear_id,
@@ -609,6 +648,7 @@ impl SessionTrackingStream {
             &calls,
             reason,
             self.source_lease.clone(),
+            self.output_protection.clone(),
         );
     }
 
@@ -961,6 +1001,22 @@ impl SessionTrackingStream {
         let user_id = self.user_id;
         let conversation_id = self.conversation_id.clone();
         let client_session_id = self.client_session_id.clone();
+        let output_protection = self.output_protection.clone();
+        let result_persistence = (self.dispatch_mode == NativeToolDispatchMode::DeferToClient)
+            .then(|| {
+                den_service::conversation::events::canonical_persistence_context(
+                    self.pool.clone(),
+                    self.bear_id,
+                    self.user_id,
+                    self.conversation_id.clone(),
+                    Some(self.client_session_id.clone()),
+                    self.request_id.clone(),
+                    self.client_session_id.clone(),
+                    false,
+                )
+                .with_output_protection(output_protection.clone())
+                .with_turn_lease(self.source_lease.clone())
+            });
         self.pending_server_tool = Some(Box::pin(async move {
             let session = session_snapshot
                 .as_ref()
@@ -989,21 +1045,25 @@ impl SessionTrackingStream {
                     &client_session_id,
                     origin,
                     args,
+                    &output_protection,
                 )
                 .await
             } else {
                 invoker
-                    .invoke(crate::native_runtime::RuntimeToolInvocation {
-                        tool_name: canonical.clone(),
-                        arguments: args,
-                        context,
-                        origin,
-                        effective_policy,
-                        origin_run_id: origin_run_id
-                            .map(crate::turn_ids::TurnRunId::new)
-                            .transpose()?,
-                        tool_call_id: crate::turn_ids::ToolCallId::new(call.id.clone())?,
-                    })
+                    .invoke_for_session(
+                        den_core::ids::AgentLoopSessionKey::new(session_key.clone()),
+                        crate::native_runtime::RuntimeToolInvocation {
+                            tool_name: canonical.clone(),
+                            arguments: args,
+                            context,
+                            origin,
+                            effective_policy,
+                            origin_run_id: origin_run_id
+                                .map(crate::turn_ids::TurnRunId::new)
+                                .transpose()?,
+                            tool_call_id: crate::turn_ids::ToolCallId::new(call.id.clone())?,
+                        },
+                    )
                     .await
             };
             let content = match result {
@@ -1019,7 +1079,7 @@ impl SessionTrackingStream {
                     }
                     let compacted = compact_json_tool_result(value.clone());
                     if compacted.truncated {
-                        match create_tool_output_artifact(
+                        match create_tool_output_artifact_with_output_protection(
                             &pool,
                             ToolOutputArtifactInput {
                                 bear_id,
@@ -1030,10 +1090,16 @@ impl SessionTrackingStream {
                                 tool_call_id: call.id.clone(),
                                 tool_name: Some(provider_name.clone()),
                                 source: "den_hosted",
-                                content_text: None,
+                                // Retain the model-facing text before the guarded writer
+                                // annotates the separate JSON audit copy with private locators.
+                                content_text: Some(
+                                    serde_json::to_string_pretty(&value)
+                                        .unwrap_or_else(|_| value.to_string()),
+                                ),
                                 content_json: Some(value.clone()),
                                 metadata: serde_json::json!({ "canonical_tool": canonical }),
                             },
+                            &output_protection,
                         )
                         .await
                         {
@@ -1064,6 +1130,9 @@ impl SessionTrackingStream {
                 name: Some(provider_name),
                 tool_calls: None,
             };
+            if let Some(context) = result_persistence {
+                spawn_persist_native_tool_result(context, &message);
+            }
             store.update(&session_key, |session| {
                 session.messages.push(message.clone());
             });
@@ -1304,6 +1373,7 @@ impl SessionTrackingStream {
                 &calls,
                 preauthorized_call_id,
                 self.source_lease.clone(),
+                self.output_protection.clone(),
             );
         }
         if !self.tool_calls.is_empty() {
@@ -1964,6 +2034,7 @@ impl SessionTrackingStream {
         let request_id = self.request_id.clone();
         let assistant_text = self.assistant_text.clone();
         let finalizer_owns_persistence = self.turn_finalizer_owns_persistence;
+        let output_protection = self.output_protection.clone();
         self.pending_final_gate_message_persistence = Some(Box::pin(async move {
             if finalizer_owns_persistence {
                 return Ok(None);
@@ -1976,6 +2047,7 @@ impl SessionTrackingStream {
                 client_session_id,
                 request_id,
                 assistant_text,
+                output_protection,
             )
             .await
         }));
@@ -2659,6 +2731,31 @@ impl Stream for SessionTrackingStream {
         }
 
         match self.inner.as_mut().poll_next(cx) {
+            Poll::Ready(Some(Ok(RuntimeStreamEvent::ContextDependencies {
+                session_key,
+                dependencies,
+            }))) => {
+                if session_key.as_str() != self.session_key {
+                    return Poll::Ready(Some(Err(DenError::Authorization(
+                        "Output dependency session does not match this stream.".into(),
+                    ))));
+                }
+                let authority = self.user_id.and_then(|user_id| {
+                    crate::native_runtime::personal_output_authority_for_session(
+                        &session_key,
+                        self.bear_id,
+                        user_id,
+                    )
+                });
+                if let Err(error) = self.output_protection.observe(&dependencies, authority) {
+                    self.finished = true;
+                    return Poll::Ready(Some(Err(error)));
+                }
+                Poll::Ready(Some(Ok(RuntimeStreamEvent::ContextDependencies {
+                    session_key,
+                    dependencies,
+                })))
+            }
             Poll::Ready(Some(Ok(RuntimeStreamEvent::Semantic(
                 RuntimeSemanticEvent::AssistantTextDelta { text },
             )))) => {
@@ -2996,6 +3093,10 @@ impl Stream for SessionTrackingStream {
 }
 
 #[cfg(test)]
+#[path = "session_stream/output_dependency_tests.rs"]
+mod output_dependency_tests;
+
+#[cfg(test)]
 #[path = "session_stream/hat_web_fetch_tests.rs"]
 mod hat_web_fetch_tests;
 
@@ -3087,6 +3188,8 @@ mod tests {
             run_id: Some("run-test".to_string()),
             technical_budget_recovery_start_payload: None,
             context_dependencies: Default::default(),
+            personal_recall: None,
+            protected_history: false,
             messages: Vec::new(),
             tools: Vec::new(),
             budget_components: Default::default(),

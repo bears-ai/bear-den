@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM artifact_json_payloads p USING artifacts a\n              WHERE p.artifact_id = a.id AND a.id = $1 AND a.bear_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d0165eec9d3e7f6bcc9424851830e82df87d8b8d14d92c1e834e5ded7ec6a0b1"
+}

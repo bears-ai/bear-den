@@ -1,6 +1,35 @@
 use super::super::chat_proxy_stream::EPHEMERAL_PROGRESS_STATUSES;
 use super::*;
 
+#[tokio::test]
+async fn dependency_observations_do_not_cross_the_browser_byte_boundary_or_count_as_cards() {
+    use futures::StreamExt;
+    let dependencies = RuntimeStreamEvent::ContextDependencies {
+        session_key: AgentLoopSessionKey::new("private-browser-session"),
+        dependencies: ContextDependencies::default(),
+    };
+    assert!(runtime_stream_event_to_bear_channel_bytes(dependencies.clone(), None).is_empty());
+    let protection = SharedOutputProtection::new(Uuid::new_v4(), 1);
+    let mut stream = NativeWebChatUpstreamStream::new(
+        futures::stream::iter([
+            Ok::<_, crate::errors::CustomError>(dependencies),
+            Ok(RuntimeStreamEvent::Semantic(
+                RuntimeSemanticEvent::AssistantTextDelta {
+                    text: "ordinary output".into(),
+                },
+            )),
+        ]),
+        Uuid::new_v4(),
+    )
+    .with_output_protection(protection);
+    let bytes = stream.next().await.unwrap().unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(text.contains("ordinary output"));
+    assert!(!text.contains("private-browser-session"));
+    assert!(!text.contains("den_context_dependencies"));
+    assert_eq!(stream.runtime_event_sequence, 0);
+}
+
 #[test]
 fn provider_activity_is_not_projected_to_web_chat() {
     assert!(

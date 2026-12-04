@@ -38,6 +38,35 @@ fn user_id_orders_and_converts() {
 }
 
 #[test]
+fn agent_loop_session_key_is_process_local_hashable_and_redacted_without_serde() {
+    use std::collections::HashSet;
+
+    let key = AgentLoopSessionKey::new("private-process-local-key");
+    assert_eq!(key.as_str(), "private-process-local-key");
+    assert_eq!(key, key.clone());
+    assert_ne!(key, AgentLoopSessionKey::new("another-key"));
+    assert_eq!(HashSet::from([key.clone(), key.clone()]).len(), 1);
+    assert_eq!(format!("{key:?}"), "AgentLoopSessionKey([redacted])");
+    assert_eq!(format!("{key:#?}"), "AgentLoopSessionKey([redacted])");
+
+    trait AmbiguousSerialize<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousSerialize<()> for T {}
+    enum ImplementsSerialize {}
+    impl<T: ?Sized + serde::Serialize> AmbiguousSerialize<ImplementsSerialize> for T {}
+    let _ = <AgentLoopSessionKey as AmbiguousSerialize<_>>::check;
+
+    trait AmbiguousDeserialize<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousDeserialize<()> for T {}
+    enum ImplementsDeserialize {}
+    impl<T: serde::Deserialize<'static>> AmbiguousDeserialize<ImplementsDeserialize> for T {}
+    let _ = <AgentLoopSessionKey as AmbiguousDeserialize<_>>::check;
+}
+
+#[test]
 fn string_ids_are_transparent() {
     let s = SessionId::new("client-123");
     assert_eq!(s.as_str(), "client-123");

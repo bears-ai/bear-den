@@ -34,6 +34,11 @@ pub async fn compact_session_messages_for_overflow(
     // This entry point is also called directly: compaction must not replace a
     // protected session's messages or erase its dependency history.
     session.context_dependencies.require_unrestricted_reuse()?;
+    if super::personal_recall::bypass_compaction(session) {
+        return Err(DenError::Authorization(
+            "Protected human history cannot enter generic compaction.".into(),
+        ));
+    }
     let mode = CompactionMode::parse(&config.compaction_mode);
     let state = run_compaction_job(
         pool,

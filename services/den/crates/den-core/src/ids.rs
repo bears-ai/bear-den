@@ -60,6 +60,17 @@ impl FromStr for BearId {
     }
 }
 
+/// Immutable personal-fact version locator, never an access grant.
+/// Deliberately has no domain Serde implementation; metadata uses an explicit wire boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersonalFactId(pub Uuid);
+
+impl fmt::Display for PersonalFactId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
 /// Identifier for a Bear-owned hat (`hat_id`), distinct from a Bear, conversation, or Job id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
 #[serde(transparent)]
@@ -194,6 +205,28 @@ impl fmt::Display for UserId {
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct SessionId(pub String);
+
+/// Process-local agent-loop metadata/event key, not a persisted or wire session identifier.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct AgentLoopSessionKey(String);
+
+impl AgentLoopSessionKey {
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for AgentLoopSessionKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("AgentLoopSessionKey([redacted])")
+    }
+}
 
 /// Opaque conversation identifier (`conversation_id`).
 ///

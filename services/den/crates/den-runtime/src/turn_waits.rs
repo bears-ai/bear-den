@@ -1,4 +1,6 @@
+use den_service::conversation::events::ConversationOutputProtection;
 use serde_json::{json, Value};
+use sqlx::Acquire;
 use uuid::Uuid;
 
 use den_core::{
@@ -249,9 +251,101 @@ pub async fn persist_surface_obligation_transactionally(
     })
 }
 
+struct OwnedToolCallWaitInput {
+    process_epoch_id: Uuid,
+    session_id: String,
+    run_id: String,
+    bear_id: Uuid,
+    user_id: i32,
+    request_id: Uuid,
+    tool_call_id: String,
+    tool_name: String,
+    title: Option<String>,
+    kind: Option<String>,
+    arguments: Value,
+    approval_request_id: Option<String>,
+    approval_required: bool,
+    approval_reason: Option<String>,
+    event_run_id: Option<String>,
+}
+impl OwnedToolCallWaitInput {
+    fn new(input: PersistToolCallWaitInput<'_>) -> Self {
+        Self {
+            process_epoch_id: input.process_epoch_id,
+            session_id: input.session_id.to_owned(),
+            run_id: input.run_id.to_owned(),
+            bear_id: input.bear_id,
+            user_id: input.user_id,
+            request_id: input.request_id,
+            tool_call_id: input.tool_call_id.to_owned(),
+            tool_name: input.tool_name.to_owned(),
+            title: input.title.map(str::to_owned),
+            kind: input.kind.map(str::to_owned),
+            arguments: input.arguments.clone(),
+            approval_request_id: input.approval_request_id.map(str::to_owned),
+            approval_required: input.approval_required,
+            approval_reason: input.approval_reason.map(str::to_owned),
+            event_run_id: input.event_run_id.map(str::to_owned),
+        }
+    }
+    fn borrowed(&self) -> PersistToolCallWaitInput<'_> {
+        PersistToolCallWaitInput {
+            process_epoch_id: self.process_epoch_id,
+            session_id: &self.session_id,
+            run_id: &self.run_id,
+            bear_id: self.bear_id,
+            user_id: self.user_id,
+            request_id: self.request_id,
+            tool_call_id: &self.tool_call_id,
+            tool_name: &self.tool_name,
+            title: self.title.as_deref(),
+            kind: self.kind.as_deref(),
+            arguments: &self.arguments,
+            approval_request_id: self.approval_request_id.as_deref(),
+            approval_required: self.approval_required,
+            approval_reason: self.approval_reason.as_deref(),
+            event_run_id: self.event_run_id.as_deref(),
+        }
+    }
+}
+
 pub async fn persist_bearwire_tool_call_wait_transactionally(
     pool: &sqlx::PgPool,
     input: PersistToolCallWaitInput<'_>,
+) -> Result<PersistedToolCallWait, DenError> {
+    persist_bearwire_tool_call_wait_with_output_protection(
+        pool,
+        input,
+        &ConversationOutputProtection::default(),
+    )
+    .await
+}
+
+pub async fn persist_bearwire_tool_call_wait_with_output_protection(
+    pool: &sqlx::PgPool,
+    input: PersistToolCallWaitInput<'_>,
+    protection: &ConversationOutputProtection,
+) -> Result<PersistedToolCallWait, DenError> {
+    if let Some(authority) = protection.authority_for_write()? {
+        authority.require_destination(input.bear_id, Some(input.user_id), None)?;
+        let input = OwnedToolCallWaitInput::new(input);
+        let protection = protection.clone();
+        return authority
+            .with_pg(pool, move |connection| {
+                Box::pin(async move {
+                    persist_bearwire_tool_call_wait_on(connection, input.borrowed(), &protection)
+                        .await
+                })
+            })
+            .await;
+    }
+    let mut connection = pool.acquire().await?;
+    persist_bearwire_tool_call_wait_on(&mut connection, input, protection).await
+}
+async fn persist_bearwire_tool_call_wait_on(
+    connection: &mut sqlx::PgConnection,
+    input: PersistToolCallWaitInput<'_>,
+    protection: &ConversationOutputProtection,
 ) -> Result<PersistedToolCallWait, DenError> {
     let has_permission_id = input
         .approval_request_id
@@ -275,7 +369,7 @@ pub async fn persist_bearwire_tool_call_wait_transactionally(
         ToolExecutionOwner::Armature => "armature_local",
     };
     let policy = tool_call_policy(input.tool_name, execution_owner);
-    let request_payload = json!({
+    let mut request_payload = json!({
         "den_process_epoch_id": input.process_epoch_id,
         "tool_call_id": input.tool_call_id,
         "tool_name": input.tool_name,
@@ -287,7 +381,8 @@ pub async fn persist_bearwire_tool_call_wait_transactionally(
         "request_id": input.request_id,
     });
 
-    let mut tx = pool.begin().await?;
+    protection.protect_metadata(&mut request_payload)?;
+    let mut tx = (&mut *connection).begin().await?;
     lock_nonterminal_run_for_wait(&mut tx, input.session_id, input.run_id).await?;
     if !den_owned || effective_approval_required {
         sqlx::query!(
@@ -485,12 +580,13 @@ pub async fn persist_bearwire_tool_call_wait_transactionally(
             obligation_ref.id.to_string(),
         ));
     }
-    let persisted = bearwire_events::append_bearwire_event_on(
+    let persisted = bearwire_events::append_bearwire_event_on_with_output_protection(
         &mut tx,
         input.session_id,
         Some(input.bear_id),
         Some(input.user_id),
         event,
+        protection,
     )
     .await?;
     tx.commit().await?;
